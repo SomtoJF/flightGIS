@@ -3,33 +3,35 @@ SHELL := /bin/sh
 
 COMPOSE_FILE := docker/docker-compose.yml
 MIGRATIONS_DIR := migrations
-DATABASE_URL ?= postgres://postgres:root@localhost:5432/postgres?sslmode=disable
-export DATABASE_URL
 
-GOOSE_VERSION := v3.26.0
-COMPILE_DAEMON_VERSION := v1.4.0
-
-.PHONY: start db run migrate-up migrate-down migrate-status migrate-create
+.PHONY: start db infra-down run migrate-up migrate-down migrate-status migrate-create
 
 start:
+	$(MAKE) infra-down
 	$(MAKE) db
 	$(MAKE) run
 
 db:
-	docker compose -f $(COMPOSE_FILE) up -d postgres
+	docker compose -f $(COMPOSE_FILE) up -d
+
+infra-down:
+	docker compose -f $(COMPOSE_FILE) down
 
 run:
-	go run github.com/githubnemo/CompileDaemon@$(COMPILE_DAEMON_VERSION) --command="go run ./cmd"
+	CompileDaemon -build="go build -o flightGIS ./cmd" -command="./flightGIS"
 
 migrate-up:
-	go run github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION) -dir $(MIGRATIONS_DIR) postgres "$(DATABASE_URL)" up
+	docker compose -f $(COMPOSE_FILE) up -d --wait postgres
+	go run ./cmd/migrate up
 
 migrate-down:
-	go run github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION) -dir $(MIGRATIONS_DIR) postgres "$(DATABASE_URL)" down
+	docker compose -f $(COMPOSE_FILE) up -d --wait postgres
+	go run ./cmd/migrate down
 
 migrate-status:
-	go run github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION) -dir $(MIGRATIONS_DIR) postgres "$(DATABASE_URL)" status
+	docker compose -f $(COMPOSE_FILE) up -d --wait postgres
+	go run ./cmd/migrate status
 
 migrate-create:
 	@test -n "$(name)" || (echo "usage: make migrate-create name=<migration_name>" >&2; exit 1)
-	go run github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION) -dir $(MIGRATIONS_DIR) create $(name) sql
+	migrate create -ext sql -dir $(MIGRATIONS_DIR) -seq $(name)

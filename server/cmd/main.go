@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+	"github.com/somtoJF/flightGIS/internal/endpoints/health"
 	"github.com/somtoJF/flightGIS/internal/initializers"
 	"github.com/somtoJF/flightGIS/internal/initializers/env"
 )
@@ -52,6 +53,9 @@ func main() {
 		AllowHeaders:     []string{"Content-Type", "Authorization"},
 		AllowCredentials: true,
 	}))
+
+	healthEndpoint := health.NewEndpoint()
+	r.GET("/health", healthEndpoint.HealthCheck)
 
 	defer func() {
 		if r := recover(); r != nil {
