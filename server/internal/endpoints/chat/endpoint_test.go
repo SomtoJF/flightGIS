@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ func TestChatLifecycle(t *testing.T) {
 	first := dialChat(t, socketURL, owner, testOrigin, 101)
 	history := readEvent(t, first, "history").History
 	if history == nil || history.Title != "Survey planning" || len(history.Messages) != 2 ||
-		history.Messages[0].MessageText != "runway survey" || history.Messages[1].MessageText != "First reply" ||
+		history.Messages[0].MessageText != "runway survey" || history.Messages[1].MessageText != "The runway cafe serves lunch." ||
 		history.Messages[0].IdExternal == uuid.Nil || history.Messages[1].IdExternal == uuid.Nil {
 		t.Fatalf("unexpected initial history: %+v", history)
 	}
@@ -88,6 +89,11 @@ func TestChatLifecycle(t *testing.T) {
 	}
 	if !replies["Prior messages: 4"] || !replies["Prior messages: 6"] {
 		t.Fatalf("concurrent turns used unexpected history: %v", replies)
+	}
+	sendTestMessage(t, first, "check search recovery")
+	readEvent(t, first, "user_message")
+	if msg := readEvent(t, first, "assistant_message").Message; msg == nil || msg.MessageText != "Search unavailable, continued with context" {
+		t.Fatalf("unexpected recovery reply: %+v", msg)
 	}
 
 	checkChatHistory(t, server.URL, owner, other, created.ChatID)
@@ -140,28 +146,76 @@ func (testProvider) GetCompletion(_ context.Context, request types.AIPIRequest) 
 		if request.Messages[0].Content == "fail" {
 			return types.AIPIResponse{}, errors.New("provider unavailable")
 		}
-		return types.AIPIResponse{Content: `{"title":"Survey planning","reply":"First reply"}`}, nil
+		return types.AIPIResponse{Content: `{"title":"Survey planning","reply":"The runway cafe serves lunch."}`}, nil
 	}
 	last := request.Messages[len(request.Messages)-1]
 	if last.Content == "check history" {
+		for _, tool := range request.Tools {
+			if tool.Name == "SearchChatHistory" {
+				required, _ := tool.Parameters["required"].([]string)
+				if request.ToolChoice != "auto" || !slices.Equal(required, []string{"query", "searchText"}) {
+					return types.AIPIResponse{}, errors.New("unexpected history tool schema")
+				}
+			}
+		}
 		return types.AIPIResponse{ToolCalls: []types.ToolCall{
 			{ID: "range", Name: "GetChatHistoryRange", Arguments: `{"start":-1}`},
-			{ID: "search", Name: "SearchChatHistory", Arguments: `{"searchText":"runway"}`},
+			{ID: "search", Name: "SearchChatHistory", Arguments: `{"query":"What survey was planned?","searchText":"runway"}`},
+		}}, nil
+	}
+	if last.Content == "check search recovery" {
+		return types.AIPIResponse{ToolCalls: []types.ToolCall{
+			{ID: "no-matches", Name: "SearchChatHistory", Arguments: `{"query":"Find nonexistent detail","searchText":"xylophone"}`},
+			{ID: "search-error", Name: "SearchChatHistory", Arguments: `{"query":"Simulate provider failure","searchText":"runway"}`},
 		}}, nil
 	}
 	if last.Role == "tool" {
 		previous := request.Messages[len(request.Messages)-2]
+		if last.ToolCallID == "search-error" {
+			if previous.ToolCallID != "no-matches" || previous.Content != "[]" ||
+				last.Content != `{"error":"Chat history relevance check unavailable"}` {
+				return types.AIPIResponse{}, errors.New("unexpected history recovery results")
+			}
+			return types.AIPIResponse{Content: `{"reply":"Search unavailable, continued with context"}`}, nil
+		}
 		var rangeResult, searchResult []model.Message
 		if previous.ToolCallID != "range" || last.ToolCallID != "search" ||
 			json.Unmarshal([]byte(previous.Content), &rangeResult) != nil ||
 			json.Unmarshal([]byte(last.Content), &searchResult) != nil ||
-			len(rangeResult) != 2 || rangeResult[0].MessageText != "runway survey" || rangeResult[1].MessageText != "First reply" ||
+			len(rangeResult) != 2 || rangeResult[0].MessageText != "runway survey" || rangeResult[1].MessageText != "The runway cafe serves lunch." ||
 			len(searchResult) != 1 || searchResult[0].MessageText != "runway survey" {
 			return types.AIPIResponse{}, errors.New("unexpected history results")
 		}
 		return types.AIPIResponse{Content: `{"reply":"Found prior messages"}`}, nil
 	}
 	return types.AIPIResponse{Content: fmt.Sprintf(`{"reply":"Prior messages: %d"}`, len(request.Messages)-1)}, nil
+}
+
+func (testProvider) GetDecisionsCompletion(_ context.Context, request types.JevRequest) (types.JevResponse, error) {
+	state := request.State.(map[string]any)
+	if state["query"] == "Simulate provider failure" {
+		return types.JevResponse{}, errors.New("decider unavailable")
+	}
+	data, err := json.Marshal(state["candidates"])
+	if err != nil {
+		return types.JevResponse{}, err
+	}
+	var candidates []struct {
+		ID          string `json:"id"`
+		MessageText string `json:"messageText"`
+	}
+	if err := json.Unmarshal(data, &candidates); err != nil {
+		return types.JevResponse{}, err
+	}
+	if state["query"] != "What survey was planned?" || state["searchText"] != "runway" ||
+		len(candidates) != 2 || candidates[0].MessageText != "runway survey" || candidates[1].MessageText != "The runway cafe serves lunch." {
+		return types.JevResponse{}, errors.New("unexpected history candidates")
+	}
+	keep, drop := 1.0, 0.0
+	return types.JevResponse{Answers: map[string]types.JevAnswer{
+		candidates[0].ID: {Type: "noul", Noul: &keep},
+		candidates[1].ID: {Type: "noul", Noul: &drop},
+	}}, nil
 }
 
 func chatTestDB(t *testing.T) (*gorm.DB, *migrate.Migrate) {

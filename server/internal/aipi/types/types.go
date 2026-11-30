@@ -1,8 +1,6 @@
 package types
 
-import (
-	"context"
-)
+import "context"
 
 type AIPIRequest struct {
 	SystemMessage string    `json:"system_message"`
@@ -81,6 +79,7 @@ type JevResponse struct {
 type JevAnswer struct {
 	Type          string             `json:"type"`
 	Noul          *float64           `json:"noul,omitempty"`
+	Value         *float64           `json:"value,omitempty"`
 	Choice        string             `json:"choice,omitempty"`
 	Confidence    *float64           `json:"confidence,omitempty"`
 	Probabilities map[string]float64 `json:"probabilities,omitempty"`

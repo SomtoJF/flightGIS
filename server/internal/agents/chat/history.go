@@ -58,16 +58,17 @@ func historyTools() []types.ToolDefinition {
 	return []types.ToolDefinition{
 		{
 			Name:        searchTool,
-			Description: "Find prior messages in this chat using PostgreSQL full-text search. Search for distinctive words. Offset starts at 0. Limit defaults to 10 and is capped at 50.",
+			Description: searchDescription,
 			Parameters: toolParameters(map[string]any{
+				"query":      map[string]any{"type": "string"},
 				"searchText": map[string]any{"type": "string"},
 				"limit":      map[string]any{"type": "integer", "minimum": 0},
 				"offset":     map[string]any{"type": "integer", "minimum": 0},
-			}, "searchText"),
+			}, "query", "searchText"),
 		},
 		{
 			Name:        rangeTool,
-			Description: "Read prior messages in chronological order. Use start -1 for the latest messages, or a zero-based offset. Limit defaults to 10 and is capped at 50.",
+			Description: rangeDescription,
 			Parameters: toolParameters(map[string]any{
 				"start": map[string]any{"type": "integer", "minimum": -1},
 				"limit": map[string]any{"type": "integer", "minimum": 0},
@@ -76,25 +77,32 @@ func historyTools() []types.ToolDefinition {
 	}
 }
 
-func toolParameters(properties map[string]any, required string) map[string]any {
+func toolParameters(properties map[string]any, required ...string) map[string]any {
 	return map[string]any{
-		"type": "object", "properties": properties, "required": []string{required}, "additionalProperties": false,
+		"type": "object", "properties": properties, "required": required, "additionalProperties": false,
 	}
 }
 
-func (h History) call(ctx context.Context, call types.ToolCall) (string, error) {
-	var messages []model.Message
+func (h History) call(ctx context.Context, provider types.AIPI, call types.ToolCall) (string, error) {
+	var result string
 	var err error
 	switch call.Name {
 	case searchTool:
-		messages, err = h.search(ctx, call.Arguments)
+		result, err = h.search(ctx, provider, call.Arguments)
 	case rangeTool:
-		messages, err = h.readRange(ctx, call.Arguments)
+		result, err = encodeHistoryResult(h.readRange(ctx, call.Arguments))
 	default:
 		return toolError("Unknown history tool"), nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("history tool %s: %w", call.Name, err)
+	}
+	return result, nil
+}
+
+func encodeHistoryResult(messages []model.Message, err error) (string, error) {
+	if err != nil {
+		return "", err
 	}
 	if messages == nil {
 		return toolError("Invalid history tool arguments"), nil
@@ -103,21 +111,29 @@ func (h History) call(ctx context.Context, call types.ToolCall) (string, error) 
 	return string(data), err
 }
 
-func (h History) search(ctx context.Context, arguments string) ([]model.Message, error) {
+func (h History) search(ctx context.Context, provider types.AIPI, arguments string) (string, error) {
 	var input struct {
+		Query      string `json:"query"`
 		SearchText string `json:"searchText"`
 		Offset     int    `json:"offset"`
 		Limit      int    `json:"limit"`
 	}
-	if json.Unmarshal([]byte(arguments), &input) != nil || strings.TrimSpace(input.SearchText) == "" ||
-		input.Offset < 0 || input.Limit < 0 {
-		return nil, nil
+	if json.Unmarshal([]byte(arguments), &input) != nil || strings.TrimSpace(input.Query) == "" ||
+		strings.TrimSpace(input.SearchText) == "" || input.Offset < 0 || input.Limit < 0 {
+		return encodeHistoryResult(nil, nil)
 	}
 	messages := []model.Message{}
 	err := h.query(ctx).
 		Where("to_tsvector('english', message_text) @@ plainto_tsquery('english', ?)", input.SearchText).
 		Order("created_at ASC, id ASC").Offset(input.Offset).Limit(historyLimit(input.Limit)).Find(&messages).Error
-	return messages, err
+	if err != nil {
+		return "", err
+	}
+	filtered, err := filterHistoryMatches(ctx, provider, input.Query, input.SearchText, messages)
+	if err != nil {
+		return toolError("Chat history relevance check unavailable"), nil
+	}
+	return encodeHistoryResult(filtered, nil)
 }
 
 func (h History) readRange(ctx context.Context, arguments string) ([]model.Message, error) {

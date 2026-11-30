@@ -14,16 +14,10 @@ const (
 	DefaultModel = "openai/gpt-6-luna"
 	maxRounds    = 6
 	maxToolCalls = 8
-
-	systemPrompt = "You are FlightGIS, a drone flight planning assistant. Help with survey planning, preflight checklists, and reviewing flight plans. Ask for missing details when they affect the answer. Distinguish general guidance from verified local conditions. Use chat history tools when earlier conversation is relevant."
 )
 
-type completionProvider interface {
-	GetCompletion(context.Context, types.AIPIRequest) (types.AIPIResponse, error)
-}
-
 type Agent struct {
-	provider completionProvider
+	provider types.AIPI
 	model    string
 }
 
@@ -32,7 +26,7 @@ type Turn struct {
 	Reply string `json:"reply"`
 }
 
-func NewAgent(provider completionProvider, model string) *Agent {
+func NewAgent(provider types.AIPI, model string) *Agent {
 	if strings.TrimSpace(model) == "" {
 		model = DefaultModel
 	}
@@ -40,9 +34,7 @@ func NewAgent(provider completionProvider, model string) *Agent {
 }
 
 func (a *Agent) Start(ctx context.Context, prompt string) (Turn, error) {
-	request := a.request([]types.Message{{Role: "user", Content: prompt}})
-	request.SystemMessage += " Generate a concise chat title that reflects the initial question and the reply you provide."
-	request.ResponseSchema = replySchema(true)
+	request := a.request([]types.Message{{Role: "user", Content: prompt}}, true)
 	return a.run(ctx, request, History{}, true)
 }
 
@@ -51,20 +43,24 @@ func (a *Agent) Reply(ctx context.Context, prompt string, history History) (Turn
 	if err != nil {
 		return Turn{}, fmt.Errorf("load recent messages: %w", err)
 	}
-	request := a.request(append(messages, types.Message{Role: "user", Content: prompt}))
-	request.ResponseSchema = replySchema(false)
+	request := a.request(append(messages, types.Message{Role: "user", Content: prompt}), false)
 	request.Tools = historyTools()
 	request.ToolChoice = "auto"
 	return a.run(ctx, request, history, false)
 }
 
-func (a *Agent) request(messages []types.Message) types.AIPIRequest {
+func (a *Agent) request(messages []types.Message, first bool) types.AIPIRequest {
 	maxTokens := 2400
+	prompt := replyPrompt
+	if first {
+		prompt = startPrompt
+	}
 	return types.AIPIRequest{
-		Model:         a.model,
-		SystemMessage: systemPrompt,
-		Messages:      messages,
-		MaxTokens:     &maxTokens,
+		Model:          a.model,
+		SystemMessage:  prompt,
+		Messages:       messages,
+		MaxTokens:      &maxTokens,
+		ResponseSchema: replySchema(first),
 	}
 }
 
@@ -89,7 +85,7 @@ func (a *Agent) run(ctx context.Context, request types.AIPIRequest, history Hist
 			if call.ID == "" {
 				return Turn{}, errors.New("chat history tool call missing ID")
 			}
-			result, err := history.call(ctx, call)
+			result, err := history.call(ctx, a.provider, call)
 			if err != nil {
 				return Turn{}, err
 			}
