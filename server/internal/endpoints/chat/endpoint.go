@@ -42,6 +42,8 @@ func (e *Endpoint) RegisterRoutes(router *gin.Engine, requireUser gin.HandlerFun
 		c.Header("Cache-Control", "no-store")
 	}, requireUser)
 	routes.POST("", e.create)
+	routes.GET("", e.list)
+	routes.PATCH("/:chatId/pin", e.setPinned)
 	routes.GET("/:chatId/messages", e.connect)
 }
 

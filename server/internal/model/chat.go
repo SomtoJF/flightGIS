@@ -13,6 +13,7 @@ type Chat struct {
 	UserID     uint           `gorm:"not null;index" json:"-"`
 	User       User           `gorm:"foreignKey:UserID;constraint:OnDelete:RESTRICT" json:"-"`
 	Title      string         `gorm:"not null" json:"title"`
+	Pinned     bool           `gorm:"not null;default:false" json:"pinned"`
 	CreatedAt  time.Time      `json:"createdAt"`
 	UpdatedAt  time.Time      `json:"updatedAt"`
 	DeletedAt  gorm.DeletedAt `json:"-"`

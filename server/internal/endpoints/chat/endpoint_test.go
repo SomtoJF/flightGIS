@@ -90,9 +90,46 @@ func TestChatLifecycle(t *testing.T) {
 		t.Fatalf("concurrent turns used unexpected history: %v", replies)
 	}
 
+	checkChatHistory(t, server.URL, owner, other, created.ChatID)
 	checkChatForeignKeys(t, db, created.ChatID)
 	if err := migrations.Down(); err != nil {
 		t.Fatalf("roll back migrations: %v", err)
+	}
+}
+
+func checkChatHistory(t *testing.T, base string, owner, other *http.Client, olderID uuid.UUID) {
+	t.Helper()
+	listURL := base + "/chats"
+	pinURL := listURL + "/" + olderID.String() + "/pin"
+	var newer struct{ ChatID uuid.UUID }
+	postJSON(t, owner, listURL, `{"messageText":"newer survey"}`, 201, &newer)
+
+	requestJSON(t, http.DefaultClient, http.MethodGet, listURL, "", 401, nil)
+	requestJSON(t, http.DefaultClient, http.MethodPatch, pinURL, `{"pinned":true}`, 401, nil)
+	requestJSON(t, other, http.MethodPatch, pinURL, `{"pinned":true}`, 404, nil)
+	requestJSON(t, owner, http.MethodPatch, pinURL, `{}`, 400, nil)
+
+	var list chatList
+	requestJSON(t, owner, http.MethodGet, listURL, "", 200, &list)
+	if list.Pinned == nil || len(list.Pinned) != 0 || len(list.Unpinned) != 2 ||
+		list.Unpinned[0].ExternalID != newer.ChatID || list.Unpinned[1].ExternalID != olderID ||
+		list.Unpinned[1].Title != "Survey planning" || list.Unpinned[1].CreatedAt.IsZero() {
+		t.Fatalf("unexpected chat list: %+v", list)
+	}
+
+	for range 2 {
+		requestJSON(t, owner, http.MethodPatch, pinURL, `{"pinned":true}`, 204, nil)
+	}
+	requestJSON(t, owner, http.MethodGet, listURL, "", 200, &list)
+	if len(list.Pinned) != 1 || list.Pinned[0].ExternalID != olderID ||
+		len(list.Unpinned) != 1 || list.Unpinned[0].ExternalID != newer.ChatID {
+		t.Fatalf("unexpected pinned order: %+v", list)
+	}
+
+	requestJSON(t, owner, http.MethodPatch, pinURL, `{"pinned":false}`, 204, nil)
+	requestJSON(t, owner, http.MethodGet, listURL, "", 200, &list)
+	if len(list.Pinned) != 0 || len(list.Unpinned) != 2 || list.Unpinned[1].ExternalID != olderID {
+		t.Fatalf("unexpected unpinned order: %+v", list)
 	}
 }
 
@@ -214,7 +251,19 @@ func testSession(t *testing.T, base, username string) *http.Client {
 
 func postJSON(t *testing.T, client *http.Client, url, body string, status int, result any) {
 	t.Helper()
-	response, err := client.Post(url, "application/json", strings.NewReader(body))
+	requestJSON(t, client, http.MethodPost, url, body, status, result)
+}
+
+func requestJSON(t *testing.T, client *http.Client, method, url, body string, status int, result any) {
+	t.Helper()
+	request, err := http.NewRequest(method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +272,9 @@ func postJSON(t *testing.T, client *http.Client, url, body string, status int, r
 		t.Fatalf("%s returned %d, want %d", url, response.StatusCode, status)
 	}
 	if result != nil {
-		if err := json.NewDecoder(response.Body).Decode(result); err != nil {
+		decoder := json.NewDecoder(response.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(result); err != nil {
 			t.Fatal(err)
 		}
 	}

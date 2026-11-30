@@ -12,6 +12,21 @@ export type Transcript = {
   messages: ChatMessage[];
 };
 
+export type ChatSummary = {
+  externalId: string;
+  title: string;
+  createdAt: string;
+};
+
+export type ChatList = {
+  pinned: ChatSummary[];
+  unpinned: ChatSummary[];
+};
+
+export function chatHistoryKey(userId: string) {
+  return ["chat-history", userId] as const;
+}
+
 export type ChatEvent =
   | { type: "history"; history: Transcript }
   | { type: "user_message" | "assistant_message"; message: ChatMessage }
@@ -31,6 +46,22 @@ export async function createChat(messageText: string, signal: AbortSignal) {
   }
   const { chatId } = await response.json() as { chatId: string };
   return chatId;
+}
+
+export async function listChats(signal: AbortSignal): Promise<ChatList> {
+  const response = await fetch(`${apiUrl}/chats`, { credentials: "include", signal });
+  if (!response.ok) throw new Error("Could not load chat history");
+  return response.json();
+}
+
+export async function setChatPinned(chatId: string, pinned: boolean) {
+  const response = await fetch(`${apiUrl}/chats/${encodeURIComponent(chatId)}/pin`, {
+    method: "PATCH",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pinned }),
+  });
+  if (!response.ok) throw new Error("Could not update the chat pin");
 }
 
 export function openChatSocket(chatId: string) {

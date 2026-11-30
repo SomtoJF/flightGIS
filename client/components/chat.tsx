@@ -1,18 +1,21 @@
-import { Suspense } from "react";
-import { Popover } from "@base-ui/react/popover";
-import { History, LogOut } from "lucide-react";
+import { Suspense, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { LogOut } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAuth } from "@/hooks/use-auth";
+import type { User } from "@/lib/auth";
+import { chatHistoryKey } from "@/lib/chat";
 import ChatAuth from "./chat-auth";
 import ChatEntry from "./chat-entry";
+import ChatHistory from "./chat-history";
 import ChatThread from "./chat-thread";
 
-function ChatHeader({ authed, signOut, isSigningOut }: {
-  authed: boolean;
-  signOut: () => void;
-  isSigningOut: boolean;
+function ChatHeader({ children, signOut, isSigningOut }: {
+  children?: ReactNode;
+  signOut?: () => void;
+  isSigningOut?: boolean;
 }) {
   return (
     <header className="absolute inset-x-0 top-0 z-10 flex items-center justify-between bg-transparent p-3">
@@ -32,26 +35,9 @@ function ChatHeader({ authed, signOut, isSigningOut }: {
         <path d="M3.5 28.5c2.9-.1 5.6-1.9 7.2-4.1" strokeDasharray="1 2.7" />
       </svg>
 
-      {authed && (
+      {signOut && (
         <div className="flex items-center gap-2">
-          <Popover.Root>
-            <Popover.Trigger
-              aria-label="Chat history"
-              render={<Button variant="ghost" size="icon" className="rounded-full" />}
-            >
-              <History aria-hidden="true" />
-            </Popover.Trigger>
-            <Popover.Portal>
-              <Popover.Positioner align="end" sideOffset={8} className="z-20">
-                <Popover.Popup className="w-56 max-w-(--available-width) rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg outline-none">
-                  <Popover.Title className="text-sm font-semibold">Chat history</Popover.Title>
-                  <Popover.Description className="mt-1 text-sm text-muted-foreground">
-                    No previous chats yet
-                  </Popover.Description>
-                </Popover.Popup>
-              </Popover.Positioner>
-            </Popover.Portal>
-          </Popover.Root>
+          {children}
           <TooltipProvider>
             <Tooltip>
               <TooltipTrigger
@@ -77,21 +63,39 @@ function ChatHeader({ authed, signOut, isSigningOut }: {
   );
 }
 
-function ChatContent({ username }: { username: string }) {
+function ChatContent({ user, signOut, isSigningOut }: {
+  user: User;
+  signOut: () => void;
+  isSigningOut: boolean;
+}) {
   const searchParams = useSearchParams();
   const chatId = searchParams.get("chatId");
   const pathname = usePathname();
   const router = useRouter();
+  const queryClient = useQueryClient();
 
   function handleUpdateChat(id: string) {
+    if (id === chatId) return;
     const params = new URLSearchParams(window.location.search);
     params.set("chatId", id);
     router.push(`${pathname}?${params}${window.location.hash}`, { scroll: false });
   }
 
-  if (!chatId) return <ChatEntry username={username} onUpdateChat={handleUpdateChat} />;
+  function openNewChat(id: string) {
+    void queryClient.invalidateQueries({ queryKey: chatHistoryKey(user.id) });
+    handleUpdateChat(id);
+  }
 
-  return <ChatThread key={chatId} chatId={chatId} />;
+  return (
+    <>
+      <ChatHeader signOut={signOut} isSigningOut={isSigningOut}>
+        <ChatHistory userId={user.id} chatId={chatId} onSelect={handleUpdateChat} />
+      </ChatHeader>
+      {chatId
+        ? <ChatThread key={chatId} chatId={chatId} />
+        : <ChatEntry username={user.username} onUpdateChat={openNewChat} />}
+    </>
+  );
 }
 
 export default function Chat() {
@@ -102,8 +106,13 @@ export default function Chat() {
     content = <p role="status" className="grid flex-1 place-items-center text-sm">Checking your session…</p>;
   } else if (authed && user) {
     content = (
-      <Suspense fallback={<p role="status" className="grid flex-1 place-items-center text-sm">Loading chat…</p>}>
-        <ChatContent username={user.username} />
+      <Suspense fallback={
+        <>
+          <ChatHeader />
+          <p role="status" className="grid flex-1 place-items-center text-sm">Loading chat…</p>
+        </>
+      }>
+        <ChatContent key={user.id} user={user} signOut={signOut} isSigningOut={isSigningOut} />
       </Suspense>
     );
   } else if (user === undefined && error) {
@@ -119,7 +128,7 @@ export default function Chat() {
 
   return (
     <div className="@container relative flex min-h-56 min-w-0 flex-col rounded-xl border bg-muted/25">
-      <ChatHeader authed={authed} signOut={signOut} isSigningOut={isSigningOut} />
+      {(!authed || !user) && <ChatHeader />}
       {content}
       {authed && signOutError && (
         <p role="alert" className="px-4 pb-3 text-sm text-destructive">Could not sign out. Try again.</p>
