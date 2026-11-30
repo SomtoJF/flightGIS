@@ -3,7 +3,9 @@
 import { Slider as SliderPrimitive } from "@base-ui/react/slider";
 import { cn } from "@/lib/utils";
 
-function Slider({ className, ...props }: SliderPrimitive.Root.Props<number>) {
+type SliderProps = SliderPrimitive.Root.Props<number> & { label: string };
+
+function Slider({ className, label, ...props }: SliderProps) {
   return (
     <SliderPrimitive.Root
       data-slot="slider"
@@ -19,7 +21,7 @@ function Slider({ className, ...props }: SliderPrimitive.Root.Props<number>) {
         </SliderPrimitive.Track>
         <SliderPrimitive.Thumb
           className="block size-4 shrink-0 rounded-full border border-primary bg-background shadow-sm outline-none transition-colors focus-visible:ring-4 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
-          getAriaLabel={() => "Zoom level"}
+          getAriaLabel={() => label}
         />
       </SliderPrimitive.Control>
     </SliderPrimitive.Root>
