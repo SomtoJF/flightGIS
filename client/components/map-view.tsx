@@ -35,6 +35,9 @@ export default function MapView({ level, onLevelChange }: MapViewProps) {
     });
     mapRef.current = map;
 
+    const resizeObserver = new ResizeObserver(() => map.resize());
+    resizeObserver.observe(container);
+
     let disposed = false;
     const syncLevel = () =>
       onLevelChangeRef.current(Number(map.getZoom().toFixed(1)));
@@ -53,6 +56,7 @@ export default function MapView({ level, onLevelChange }: MapViewProps) {
 
     return () => {
       disposed = true;
+      resizeObserver.disconnect();
       map.off("zoom", syncLevel);
       map.remove();
       mapRef.current = null;
