@@ -176,7 +176,7 @@ export default function ChatHistory({
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner align="end" sideOffset={8} className="z-20">
-          <Popover.Popup className="flex max-h-(--available-height) w-72 max-w-(--available-width) flex-col rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg outline-none">
+          <Popover.Popup className="flex max-h-(--available-height) w-84 max-w-(--available-width) flex-col rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg outline-none">
             <Popover.Title className="shrink-0 px-1 pb-2 text-sm font-semibold">
               Chat history
             </Popover.Title>
