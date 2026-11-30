@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronUp, SlidersVertical } from "lucide-react";
 import { Slider } from "@/components/ui/slider";
 
 const MIN_ZOOM = 1;
@@ -26,6 +26,7 @@ export default function MapControls({ zoom, onZoomChange }: MapControlsProps) {
         aria-controls={contentId}
         onClick={() => setExpanded(!expanded)}
       >
+        <SlidersVertical className="size-4 mr-2" />
         Controls
         {expanded ? (
           <ChevronDown aria-hidden="true" className="size-4" />
