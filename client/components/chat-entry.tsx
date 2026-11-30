@@ -1,7 +1,9 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowUp } from "lucide-react";
 import { Fraunces } from "next/font/google";
 import { Button } from "@/components/ui/button";
+import { Button as MovingBorder } from "@/components/ui/moving-border";
+import { createChat } from "@/lib/chat";
 import {
   InputGroup,
   InputGroupAddon,
@@ -26,9 +28,37 @@ const suggestions = [
   },
 ];
 
-export default function ChatEntry() {
+export default function ChatEntry({ username, onUpdateChat }: {
+  username: string;
+  onUpdateChat: (chatId: string) => void;
+}) {
   const [draft, setDraft] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState("");
   const messageRef = useRef<HTMLTextAreaElement>(null);
+  const submission = useRef<AbortController | null>(null);
+
+  useEffect(() => () => submission.current?.abort(), []);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const message = draft.trim();
+    if (!message || submission.current) return;
+
+    const controller = new AbortController();
+    submission.current = controller;
+    setIsSubmitting(true);
+    setError("");
+    try {
+      const chatId = await createChat(message, controller.signal);
+      if (!controller.signal.aborted) onUpdateChat(chatId);
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      setError(cause instanceof Error ? cause.message : "Could not start the chat. Try again.");
+      submission.current = null;
+      setIsSubmitting(false);
+    }
+  }
 
   function selectSuggestion(prompt: string) {
     setDraft(prompt);
@@ -41,14 +71,27 @@ export default function ChatEntry() {
       className="flex min-w-0 flex-1 items-center justify-center px-4 py-16 lg:px-6"
     >
       <div className="grid w-full max-w-md gap-6">
-        <h1
-          id="chat-entry-title"
-          className={`${fraunces.className} text-center text-3xl font-semibold tracking-tight text-balance @xs:text-4xl @md:text-5xl`}
-        >
-          Plan your next drone flight
-        </h1>
-
         <div className="grid gap-3">
+          <MovingBorder
+            as="div"
+            borderRadius="9999px"
+            containerClassName="mx-auto h-auto w-fit max-w-full bg-[#f6b5a7] dark:bg-[#863f30]"
+            borderClassName="bg-[radial-gradient(#ef684f_40%,transparent_60%)]"
+            className="h-auto border-0 bg-[#fff0ea] px-3 py-1 text-center text-xs text-[#7b3022] dark:bg-[#331912] dark:text-[#ffd2c7]"
+          >
+            <p>
+              Logged in as <span className="font-semibold wrap-anywhere">{username}</span>
+            </p>
+          </MovingBorder>
+          <h1
+            id="chat-entry-title"
+            className={`${fraunces.className} text-center text-3xl font-semibold tracking-tight text-balance @xs:text-4xl @md:text-5xl`}
+          >
+            Plan your next drone flight
+          </h1>
+        </div>
+
+        <form className="grid gap-3" onSubmit={submit}>
           <InputGroup className="rounded-2xl bg-background">
             <InputGroupTextarea
               ref={messageRef}
@@ -56,6 +99,7 @@ export default function ChatEntry() {
               placeholder="Where are you flying?"
               className="max-h-48 min-h-18 overflow-y-auto px-3.5 pt-3.5"
               value={draft}
+              disabled={isSubmitting}
               onChange={(event) => setDraft(event.target.value)}
             />
             <InputGroupAddon align="block-end">
@@ -64,18 +108,22 @@ export default function ChatEntry() {
                 className="ml-auto rounded-full"
                 size="icon-sm"
                 variant="default"
-                disabled
+                type="submit"
+                disabled={!draft.trim() || isSubmitting}
               >
                 <ArrowUp aria-hidden="true" />
               </InputGroupButton>
             </InputGroupAddon>
           </InputGroup>
+          {isSubmitting && <p role="status" className="text-sm text-muted-foreground">Starting chat…</p>}
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
 
           <div className="flex flex-wrap justify-center gap-2">
             {suggestions.map(({ label, prompt }) => (
               <Button
                 key={label}
                 type="button"
+                disabled={isSubmitting}
                 variant="outline"
                 size="sm"
                 className="h-auto max-w-full rounded-full px-3 py-1.5 text-xs whitespace-normal"
@@ -85,7 +133,7 @@ export default function ChatEntry() {
               </Button>
             ))}
           </div>
-        </div>
+        </form>
       </div>
     </section>
   );

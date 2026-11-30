@@ -6,6 +6,9 @@ import (
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+	chatagent "github.com/somtoJF/flightGIS/internal/agents/chat"
+	"github.com/somtoJF/flightGIS/internal/endpoints/auth"
+	"github.com/somtoJF/flightGIS/internal/endpoints/chat"
 	"github.com/somtoJF/flightGIS/internal/endpoints/health"
 	"github.com/somtoJF/flightGIS/internal/initializers"
 	"github.com/somtoJF/flightGIS/internal/initializers/env"
@@ -19,6 +22,10 @@ func init() {
 }
 
 func main() {
+	secret := os.Getenv("AUTH_JWT_SECRET")
+	if secret == "" {
+		log.Fatal("AUTH_JWT_SECRET environment variable is not set")
+	}
 
 	dependencies, err := initializers.MakeDependencies()
 	if err != nil {
@@ -29,26 +36,16 @@ func main() {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
 
-	environment := os.Getenv("ENVIRONMENT")
-	var allowedOrigins []string
-	if environment == "production" {
-		allowedOrigins = []string{"https://produrl.com"}
-	} else {
-		allowedOrigins = []string{"http://localhost:3000"}
+	production := os.Getenv("ENVIRONMENT") == "production"
+	clientOrigin := os.Getenv("CLIENT_ORIGIN")
+	if clientOrigin == "" && !production {
+		clientOrigin = "http://localhost:3000"
 	}
-
-	// AllowOriginFunc: gin-contrib/cors returns 403 when Origin is set and not
-	// allowed. Extension side-panel fetches send Origin: chrome-extension://…;
-	// host_permissions only bypass browser CORS checks, not this server reject.
+	if clientOrigin == "" {
+		log.Fatal("CLIENT_ORIGIN environment variable is not set")
+	}
 	r.Use(cors.New(cors.Config{
-		AllowOriginFunc: func(origin string) bool {
-			for _, o := range allowedOrigins {
-				if o == origin {
-					return true
-				}
-			}
-			return false
-		},
+		AllowOriginFunc:  func(origin string) bool { return origin == clientOrigin },
 		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"},
 		AllowHeaders:     []string{"Content-Type", "Authorization"},
 		AllowCredentials: true,
@@ -56,6 +53,10 @@ func main() {
 
 	healthEndpoint := health.NewEndpoint()
 	r.GET("/health", healthEndpoint.HealthCheck)
+	authEndpoint := auth.NewEndpoint(dependencies.GetDB(), secret, production)
+	authEndpoint.RegisterRoutes(r)
+	agent := chatagent.NewAgent(dependencies.GetAIPIClient(), os.Getenv("CHAT_MODEL"))
+	chat.NewEndpoint(dependencies.GetDB(), agent, clientOrigin).RegisterRoutes(r, authEndpoint.RequireUser)
 
 	defer func() {
 		if r := recover(); r != nil {

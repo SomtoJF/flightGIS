@@ -1,0 +1,152 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/somtoJF/flightGIS/internal/aipi/types"
+	"github.com/somtoJF/flightGIS/internal/model"
+	"gorm.io/gorm"
+)
+
+const (
+	recentLimit = 20
+	searchTool  = "SearchChatHistory"
+	rangeTool   = "GetChatHistoryRange"
+)
+
+type History struct {
+	db     *gorm.DB
+	chatID uint
+}
+
+func NewHistory(db *gorm.DB, chatID uint) History {
+	return History{db: db, chatID: chatID}
+}
+
+func (h History) query(ctx context.Context) *gorm.DB {
+	return h.db.WithContext(ctx).Model(&model.Message{}).Where("chat_id = ?", h.chatID)
+}
+
+func (h History) Transcript(ctx context.Context) ([]model.Message, error) {
+	messages := []model.Message{}
+	err := h.query(ctx).Order("created_at ASC, id ASC").Find(&messages).Error
+	return messages, err
+}
+
+func (h History) recent(ctx context.Context) ([]types.Message, error) {
+	var messages []model.Message
+	if err := h.query(ctx).Order("created_at DESC, id DESC").Limit(recentLimit).Find(&messages).Error; err != nil {
+		return nil, err
+	}
+	slices.Reverse(messages)
+	result := make([]types.Message, 0, len(messages)+1)
+	for _, message := range messages {
+		role := "assistant"
+		if message.IsUserMessage {
+			role = "user"
+		}
+		result = append(result, types.Message{Role: role, Content: message.MessageText})
+	}
+	return result, nil
+}
+
+func historyTools() []types.ToolDefinition {
+	return []types.ToolDefinition{
+		{
+			Name:        searchTool,
+			Description: "Find prior messages in this chat using PostgreSQL full-text search. Search for distinctive words. Offset starts at 0. Limit defaults to 10 and is capped at 50.",
+			Parameters: toolParameters(map[string]any{
+				"searchText": map[string]any{"type": "string"},
+				"limit":      map[string]any{"type": "integer", "minimum": 0},
+				"offset":     map[string]any{"type": "integer", "minimum": 0},
+			}, "searchText"),
+		},
+		{
+			Name:        rangeTool,
+			Description: "Read prior messages in chronological order. Use start -1 for the latest messages, or a zero-based offset. Limit defaults to 10 and is capped at 50.",
+			Parameters: toolParameters(map[string]any{
+				"start": map[string]any{"type": "integer", "minimum": -1},
+				"limit": map[string]any{"type": "integer", "minimum": 0},
+			}, "start"),
+		},
+	}
+}
+
+func toolParameters(properties map[string]any, required string) map[string]any {
+	return map[string]any{
+		"type": "object", "properties": properties, "required": []string{required}, "additionalProperties": false,
+	}
+}
+
+func (h History) call(ctx context.Context, call types.ToolCall) (string, error) {
+	var messages []model.Message
+	var err error
+	switch call.Name {
+	case searchTool:
+		messages, err = h.search(ctx, call.Arguments)
+	case rangeTool:
+		messages, err = h.readRange(ctx, call.Arguments)
+	default:
+		return toolError("Unknown history tool"), nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("history tool %s: %w", call.Name, err)
+	}
+	if messages == nil {
+		return toolError("Invalid history tool arguments"), nil
+	}
+	data, err := json.Marshal(messages)
+	return string(data), err
+}
+
+func (h History) search(ctx context.Context, arguments string) ([]model.Message, error) {
+	var input struct {
+		SearchText string `json:"searchText"`
+		Offset     int    `json:"offset"`
+		Limit      int    `json:"limit"`
+	}
+	if json.Unmarshal([]byte(arguments), &input) != nil || strings.TrimSpace(input.SearchText) == "" ||
+		input.Offset < 0 || input.Limit < 0 {
+		return nil, nil
+	}
+	messages := []model.Message{}
+	err := h.query(ctx).
+		Where("to_tsvector('english', message_text) @@ plainto_tsquery('english', ?)", input.SearchText).
+		Order("created_at ASC, id ASC").Offset(input.Offset).Limit(historyLimit(input.Limit)).Find(&messages).Error
+	return messages, err
+}
+
+func (h History) readRange(ctx context.Context, arguments string) ([]model.Message, error) {
+	var input struct {
+		Start *int `json:"start"`
+		Limit int  `json:"limit"`
+	}
+	if json.Unmarshal([]byte(arguments), &input) != nil || input.Start == nil || *input.Start < -1 || input.Limit < 0 {
+		return nil, nil
+	}
+	messages := []model.Message{}
+	query := h.query(ctx).Limit(historyLimit(input.Limit))
+	if *input.Start == -1 {
+		err := query.Order("created_at DESC, id DESC").Find(&messages).Error
+		slices.Reverse(messages)
+		return messages, err
+	}
+	err := query.Order("created_at ASC, id ASC").Offset(*input.Start).Find(&messages).Error
+	return messages, err
+}
+
+func historyLimit(limit int) int {
+	if limit == 0 {
+		return 10
+	}
+	return min(limit, 50)
+}
+
+func toolError(message string) string {
+	data, _ := json.Marshal(map[string]string{"error": message})
+	return string(data)
+}

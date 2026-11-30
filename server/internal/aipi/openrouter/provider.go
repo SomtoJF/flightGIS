@@ -200,6 +200,28 @@ func buildMessages(req types.AIPIRequest) []openrouter.ChatCompletionMessage {
 		messages = append(messages, openrouter.SystemMessage(req.SystemMessage))
 	}
 
+	if len(req.Messages) > 0 {
+		for _, message := range req.Messages {
+			providerMessage := openrouter.ChatCompletionMessage{
+				Role:       message.Role,
+				Content:    openrouter.Content{Text: message.Content},
+				ToolCallID: message.ToolCallID,
+			}
+			for _, call := range message.ToolCalls {
+				providerMessage.ToolCalls = append(providerMessage.ToolCalls, openrouter.ToolCall{
+					ID:   call.ID,
+					Type: openrouter.ToolTypeFunction,
+					Function: openrouter.FunctionCall{
+						Name:      call.Name,
+						Arguments: call.Arguments,
+					},
+				})
+			}
+			messages = append(messages, providerMessage)
+		}
+		return messages
+	}
+
 	if req.ImageUrl != nil && *req.ImageUrl != "" {
 		messages = append(messages, openrouter.UserMessageWithImage(req.UserMessage, *req.ImageUrl))
 	} else {

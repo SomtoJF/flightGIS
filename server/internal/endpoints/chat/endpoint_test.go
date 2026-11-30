@@ -1,0 +1,266 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/gin-gonic/gin"
+	"github.com/golang-migrate/migrate/v4"
+	_ "github.com/golang-migrate/migrate/v4/database/postgres"
+	_ "github.com/golang-migrate/migrate/v4/source/file"
+	"github.com/google/uuid"
+	chatagent "github.com/somtoJF/flightGIS/internal/agents/chat"
+	"github.com/somtoJF/flightGIS/internal/aipi/types"
+	"github.com/somtoJF/flightGIS/internal/endpoints/auth"
+	"github.com/somtoJF/flightGIS/internal/model"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+const testOrigin = "http://localhost:3000"
+
+func TestChatLifecycle(t *testing.T) {
+	db, migrations := chatTestDB(t)
+	router := gin.New()
+	sessions := auth.NewEndpoint(db, "test-secret", false)
+	sessions.RegisterRoutes(router)
+	agent := chatagent.NewAgent(testProvider{}, "test-model")
+	NewEndpoint(db, agent, testOrigin).RegisterRoutes(router, sessions.RequireUser)
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+
+	owner := testSession(t, server.URL, "owner")
+	other := testSession(t, server.URL, "other")
+	postJSON(t, http.DefaultClient, server.URL+"/chats", `{"messageText":"runway survey"}`, 401, nil)
+	postJSON(t, owner, server.URL+"/chats", `{"messageText":" "}`, 400, nil)
+	postJSON(t, owner, server.URL+"/chats", `{"messageText":"fail"}`, 502, nil)
+	var count int64
+	if err := db.Model(&model.Chat{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("failed creation left rows: count=%d err=%v", count, err)
+	}
+	if err := db.Model(&model.Message{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("failed creation left messages: count=%d err=%v", count, err)
+	}
+
+	var created struct{ ChatID uuid.UUID }
+	postJSON(t, other, server.URL+"/chats", `{"messageText":"runway secret"}`, 201, &created)
+	postJSON(t, owner, server.URL+"/chats", `{"messageText":"runway survey"}`, 201, &created)
+	socketURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/chats/" + created.ChatID.String() + "/messages"
+	dialChat(t, socketURL, http.DefaultClient, testOrigin, 401)
+	dialChat(t, socketURL, other, testOrigin, 404)
+	dialChat(t, socketURL, owner, "http://example.test", 403)
+	first := dialChat(t, socketURL, owner, testOrigin, 101)
+	history := readEvent(t, first, "history").History
+	if history == nil || history.Title != "Survey planning" || len(history.Messages) != 2 ||
+		history.Messages[0].MessageText != "runway survey" || history.Messages[1].MessageText != "First reply" ||
+		history.Messages[0].IdExternal == uuid.Nil || history.Messages[1].IdExternal == uuid.Nil {
+		t.Fatalf("unexpected initial history: %+v", history)
+	}
+	sendTestMessage(t, first, "check history")
+	readEvent(t, first, "user_message")
+	if message := readEvent(t, first, "assistant_message").Message; message == nil || message.MessageText != "Found prior messages" {
+		t.Fatalf("unexpected history reply: %+v", message)
+	}
+
+	second := dialChat(t, socketURL, owner, testOrigin, 101)
+	if history := readEvent(t, second, "history").History; history == nil || len(history.Messages) != 4 {
+		t.Fatalf("unexpected reconnected history: %+v", history)
+	}
+	sendTestMessage(t, first, "first follow-up")
+	sendTestMessage(t, second, "second follow-up")
+	replies := map[string]bool{}
+	for _, conn := range []*websocket.Conn{first, second} {
+		readEvent(t, conn, "user_message")
+		replies[readEvent(t, conn, "assistant_message").Message.MessageText] = true
+	}
+	if !replies["Prior messages: 4"] || !replies["Prior messages: 6"] {
+		t.Fatalf("concurrent turns used unexpected history: %v", replies)
+	}
+
+	checkChatForeignKeys(t, db, created.ChatID)
+	if err := migrations.Down(); err != nil {
+		t.Fatalf("roll back migrations: %v", err)
+	}
+}
+
+type testProvider struct{}
+
+func (testProvider) GetCompletion(_ context.Context, request types.AIPIRequest) (types.AIPIResponse, error) {
+	if len(request.Tools) == 0 {
+		if request.Messages[0].Content == "fail" {
+			return types.AIPIResponse{}, errors.New("provider unavailable")
+		}
+		return types.AIPIResponse{Content: `{"title":"Survey planning","reply":"First reply"}`}, nil
+	}
+	last := request.Messages[len(request.Messages)-1]
+	if last.Content == "check history" {
+		return types.AIPIResponse{ToolCalls: []types.ToolCall{
+			{ID: "range", Name: "GetChatHistoryRange", Arguments: `{"start":-1}`},
+			{ID: "search", Name: "SearchChatHistory", Arguments: `{"searchText":"runway"}`},
+		}}, nil
+	}
+	if last.Role == "tool" {
+		previous := request.Messages[len(request.Messages)-2]
+		var rangeResult, searchResult []model.Message
+		if previous.ToolCallID != "range" || last.ToolCallID != "search" ||
+			json.Unmarshal([]byte(previous.Content), &rangeResult) != nil ||
+			json.Unmarshal([]byte(last.Content), &searchResult) != nil ||
+			len(rangeResult) != 2 || rangeResult[0].MessageText != "runway survey" || rangeResult[1].MessageText != "First reply" ||
+			len(searchResult) != 1 || searchResult[0].MessageText != "runway survey" {
+			return types.AIPIResponse{}, errors.New("unexpected history results")
+		}
+		return types.AIPIResponse{Content: `{"reply":"Found prior messages"}`}, nil
+	}
+	return types.AIPIResponse{Content: fmt.Sprintf(`{"reply":"Prior messages: %d"}`, len(request.Messages)-1)}, nil
+}
+
+func chatTestDB(t *testing.T) (*gorm.DB, *migrate.Migrate) {
+	t.Helper()
+	dsn := os.Getenv("CHAT_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("CHAT_TEST_DATABASE_URL is required for PostgreSQL integration tests")
+	}
+	config := &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)}
+	admin, err := gorm.Open(postgres.Open(dsn), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := "chat_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if err := admin.Exec("CREATE SCHEMA " + schema).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := admin.Exec("DROP SCHEMA " + schema + " CASCADE").Error; err != nil {
+			t.Error(err)
+		}
+	})
+
+	address, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := address.Query()
+	query.Set("search_path", schema)
+	address.RawQuery = query.Encode()
+	migrations, err := migrate.New("file://../../../migrations", address.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { migrations.Close() })
+	if err := migrations.Up(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := gorm.Open(postgres.Open(address.String()), &gorm.Config{Logger: config.Logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sqlDB.Close() })
+	return db, migrations
+}
+
+func checkChatForeignKeys(t *testing.T, db *gorm.DB, id uuid.UUID) {
+	t.Helper()
+	if err := db.Create(&model.Chat{UserID: 0}).Error; err == nil {
+		t.Fatal("chat accepted a missing owner")
+	}
+	if err := db.Create(&model.Message{ChatID: 0}).Error; err == nil {
+		t.Fatal("message accepted a missing chat")
+	}
+	var chat model.Chat
+	if err := db.Where("id_external = ?", id).First(&chat).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Unscoped().Delete(&model.User{}, chat.UserID).Error; err == nil {
+		t.Fatal("hard delete ignored the chat owner foreign key")
+	}
+	if err := db.Unscoped().Delete(&chat).Error; err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := db.Unscoped().Model(&model.Message{}).Where("chat_id = ?", chat.ID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("hard delete left chat messages: count=%d err=%v", count, err)
+	}
+}
+
+func testSession(t *testing.T, base, username string) *http.Client {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	credentials := fmt.Sprintf(`{"username":%q,"password":"test-password"}`, username)
+	postJSON(t, client, base+"/signup", credentials, 201, nil)
+	postJSON(t, client, base+"/login", credentials, 200, nil)
+	return client
+}
+
+func postJSON(t *testing.T, client *http.Client, url, body string, status int, result any) {
+	t.Helper()
+	response, err := client.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != status {
+		t.Fatalf("%s returned %d, want %d", url, response.StatusCode, status)
+	}
+	if result != nil {
+		if err := json.NewDecoder(response.Body).Decode(result); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func dialChat(t *testing.T, url string, client *http.Client, origin string, status int) *websocket.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, response, err := websocket.Dial(ctx, url, &websocket.DialOptions{
+		HTTPClient: client, HTTPHeader: http.Header{"Origin": {origin}},
+	})
+	if conn != nil {
+		t.Cleanup(func() { conn.CloseNow() })
+	}
+	if response == nil || response.StatusCode != status || (status == 101 && err != nil) {
+		t.Fatalf("dial: response=%v err=%v, want %d", response, err, status)
+	}
+	return conn
+}
+
+func sendTestMessage(t *testing.T, conn *websocket.Conn, message string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := wsjson.Write(ctx, conn, messageRequest{MessageText: message}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readEvent(t *testing.T, conn *websocket.Conn, eventType string) socketEvent {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var event socketEvent
+	if err := wsjson.Read(ctx, conn, &event); err != nil || event.Type != eventType {
+		t.Fatalf("read %s: event=%+v err=%v", eventType, event, err)
+	}
+	return event
+}

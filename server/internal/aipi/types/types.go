@@ -5,9 +5,10 @@ import (
 )
 
 type AIPIRequest struct {
-	SystemMessage string `json:"system_message"`
-	UserMessage   string `json:"user_message"`
-	Model         string `json:"model"`
+	SystemMessage string    `json:"system_message"`
+	UserMessage   string    `json:"user_message"`
+	Messages      []Message `json:"messages,omitempty"`
+	Model         string    `json:"model"`
 	// ImageUrl can either be a url or a base64 encoded image
 	ImageUrl                   *string  `json:"image_url,omitempty"`
 	MaxTokens                  *int     `json:"max_tokens,omitempty"`
@@ -20,6 +21,13 @@ type AIPIRequest struct {
 	// ToolChoice is "auto", "none", "required", or the name of a specific tool.
 	ToolChoice        string `json:"tool_choice,omitempty"`
 	ParallelToolCalls *bool  `json:"parallel_tool_calls,omitempty"`
+}
+
+type Message struct {
+	Role       string     `json:"role"`
+	Content    string     `json:"content,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
 }
 
 // ToolDefinition describes a function the model may call.
