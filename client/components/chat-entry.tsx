@@ -26,7 +26,11 @@ const suggestions = [
   },
 ];
 
-export default function ChatEntry() {
+interface ChatEntryProps {
+  handleChatUpdate: (chatId: string) => void;
+}
+
+export default function ChatEntry(props: ChatEntryProps) {
   const [draft, setDraft] = useState("");
   const messageRef = useRef<HTMLTextAreaElement>(null);
 

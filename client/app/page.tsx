@@ -4,6 +4,7 @@ import { useState } from "react";
 import ChatEntry from "@/components/chat-entry";
 import MapControls from "@/components/map-controls";
 import MapView from "@/components/map-view";
+import Chat from "@/components/chat";
 
 export default function Home() {
   const [level, setLevel] = useState(10);
@@ -15,7 +16,7 @@ export default function Home() {
           <MapView level={level} onLevelChange={setLevel} />
           <MapControls zoom={level} onZoomChange={setLevel} />
         </section>
-        <ChatEntry />
+        <Chat />
       </div>
     </main>
   );
