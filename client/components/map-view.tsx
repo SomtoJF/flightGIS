@@ -15,7 +15,10 @@ export default function MapView({ level, onLevelChange }: MapViewProps) {
   const mapRef = useRef<mapboxgl.Map | null>(null);
   const initialLevelRef = useRef(level);
   const onLevelChangeRef = useRef(onLevelChange);
-  onLevelChangeRef.current = onLevelChange;
+
+  useEffect(() => {
+    onLevelChangeRef.current = onLevelChange;
+  }, [onLevelChange]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -61,5 +64,5 @@ export default function MapView({ level, onLevelChange }: MapViewProps) {
     if (map && Math.abs(map.getZoom() - level) > 0.05) map.setZoom(level);
   }, [level]);
 
-  return <div ref={containerRef} className="map-container" aria-label="Map" />;
+  return <div ref={containerRef} className="size-full" aria-label="Map" />;
 }
