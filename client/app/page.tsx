@@ -1,10 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import ChatEntry from "@/components/chat-entry";
+import Chat from "@/components/chat";
 import MapControls from "@/components/map-controls";
 import MapView from "@/components/map-view";
-import Chat from "@/components/chat";
 
 export default function Home() {
   const [level, setLevel] = useState(10);

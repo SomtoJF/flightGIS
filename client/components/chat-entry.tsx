@@ -26,11 +26,7 @@ const suggestions = [
   },
 ];
 
-interface ChatEntryProps {
-  handleChatUpdate: (chatId: string) => void;
-}
-
-export default function ChatEntry(props: ChatEntryProps) {
+export default function ChatEntry() {
   const [draft, setDraft] = useState("");
   const messageRef = useRef<HTMLTextAreaElement>(null);
 
@@ -42,7 +38,7 @@ export default function ChatEntry(props: ChatEntryProps) {
   return (
     <section
       aria-labelledby="chat-entry-title"
-      className="@container flex min-w-0 items-center justify-center rounded-xl border bg-muted/25 px-4 py-10 lg:px-6"
+      className="flex min-w-0 flex-1 items-center justify-center px-4 py-16 lg:px-6"
     >
       <div className="grid w-full max-w-md gap-6">
         <h1
