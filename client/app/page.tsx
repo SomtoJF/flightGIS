@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import ChatEntry from "@/components/chat-entry";
 import MapControls from "@/components/map-controls";
 import MapView from "@/components/map-view";
 
@@ -14,7 +15,7 @@ export default function Home() {
           <MapView level={level} onLevelChange={setLevel} />
           <MapControls zoom={level} onZoomChange={setLevel} />
         </section>
-        <div className="min-h-56 rounded-xl border" aria-hidden="true" />
+        <ChatEntry />
       </div>
     </main>
   );
