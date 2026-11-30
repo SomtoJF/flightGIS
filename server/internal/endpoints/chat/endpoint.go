@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	chatagent "github.com/somtoJF/flightGIS/internal/agents/chat"
+	"github.com/somtoJF/flightGIS/internal/agents/tools"
 	"github.com/somtoJF/flightGIS/internal/endpoints/auth"
 	"github.com/somtoJF/flightGIS/internal/model"
 	"gorm.io/gorm"
@@ -24,7 +25,7 @@ const (
 
 type agent interface {
 	Start(context.Context, string) (chatagent.Turn, error)
-	Reply(context.Context, string, chatagent.History) (chatagent.Turn, error)
+	Reply(context.Context, string, tools.ChatHistory) (chatagent.Turn, error)
 }
 
 type Endpoint struct {

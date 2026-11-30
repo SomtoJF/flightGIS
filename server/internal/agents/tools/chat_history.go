@@ -1,4 +1,4 @@
-package chat
+package tools
 
 import (
 	"context"
@@ -18,26 +18,26 @@ const (
 	rangeTool   = "GetChatHistoryRange"
 )
 
-type History struct {
+type ChatHistory struct {
 	db     *gorm.DB
 	chatID uint
 }
 
-func NewHistory(db *gorm.DB, chatID uint) History {
-	return History{db: db, chatID: chatID}
+func NewChatHistory(db *gorm.DB, chatID uint) ChatHistory {
+	return ChatHistory{db: db, chatID: chatID}
 }
 
-func (h History) query(ctx context.Context) *gorm.DB {
+func (h ChatHistory) query(ctx context.Context) *gorm.DB {
 	return h.db.WithContext(ctx).Model(&model.Message{}).Where("chat_id = ?", h.chatID)
 }
 
-func (h History) Transcript(ctx context.Context) ([]model.Message, error) {
+func (h ChatHistory) Transcript(ctx context.Context) ([]model.Message, error) {
 	messages := []model.Message{}
 	err := h.query(ctx).Order("created_at ASC, id ASC").Find(&messages).Error
 	return messages, err
 }
 
-func (h History) recent(ctx context.Context) ([]types.Message, error) {
+func (h ChatHistory) Recent(ctx context.Context) ([]types.Message, error) {
 	var messages []model.Message
 	if err := h.query(ctx).Order("created_at DESC, id DESC").Limit(recentLimit).Find(&messages).Error; err != nil {
 		return nil, err
@@ -54,7 +54,7 @@ func (h History) recent(ctx context.Context) ([]types.Message, error) {
 	return result, nil
 }
 
-func historyTools() []types.ToolDefinition {
+func ChatHistoryDefinitions() []types.ToolDefinition {
 	return []types.ToolDefinition{
 		{
 			Name:        searchTool,
@@ -83,7 +83,7 @@ func toolParameters(properties map[string]any, required ...string) map[string]an
 	}
 }
 
-func (h History) call(ctx context.Context, provider types.AIPI, call types.ToolCall) (string, error) {
+func (h ChatHistory) Call(ctx context.Context, provider types.AIPI, call types.ToolCall) (string, error) {
 	var result string
 	var err error
 	switch call.Name {
@@ -111,7 +111,7 @@ func encodeHistoryResult(messages []model.Message, err error) (string, error) {
 	return string(data), err
 }
 
-func (h History) search(ctx context.Context, provider types.AIPI, arguments string) (string, error) {
+func (h ChatHistory) search(ctx context.Context, provider types.AIPI, arguments string) (string, error) {
 	var input struct {
 		Query      string `json:"query"`
 		SearchText string `json:"searchText"`
@@ -136,7 +136,7 @@ func (h History) search(ctx context.Context, provider types.AIPI, arguments stri
 	return encodeHistoryResult(filtered, nil)
 }
 
-func (h History) readRange(ctx context.Context, arguments string) ([]model.Message, error) {
+func (h ChatHistory) readRange(ctx context.Context, arguments string) ([]model.Message, error) {
 	var input struct {
 		Start *int `json:"start"`
 		Limit int  `json:"limit"`

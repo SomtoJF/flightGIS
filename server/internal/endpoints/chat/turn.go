@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	chatagent "github.com/somtoJF/flightGIS/internal/agents/chat"
+	"github.com/somtoJF/flightGIS/internal/agents/tools"
 	"github.com/somtoJF/flightGIS/internal/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -45,7 +45,7 @@ func (e *Endpoint) reply(ctx context.Context, userID uint, chatID uuid.UUID, pro
 		if err != nil {
 			return err
 		}
-		turn, err := e.agent.Reply(ctx, prompt, chatagent.NewHistory(tx, chat.ID))
+		turn, err := e.agent.Reply(ctx, prompt, tools.NewChatHistory(tx, chat.ID))
 		if err != nil {
 			return fmt.Errorf("%w: %w", errAgent, err)
 		}

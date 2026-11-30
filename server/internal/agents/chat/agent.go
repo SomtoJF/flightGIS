@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/somtoJF/flightGIS/internal/agents/tools"
 	"github.com/somtoJF/flightGIS/internal/aipi/types"
 )
 
@@ -35,16 +36,16 @@ func NewAgent(provider types.AIPI, model string) *Agent {
 
 func (a *Agent) Start(ctx context.Context, prompt string) (Turn, error) {
 	request := a.request([]types.Message{{Role: "user", Content: prompt}}, true)
-	return a.run(ctx, request, History{}, true)
+	return a.run(ctx, request, tools.ChatHistory{}, true)
 }
 
-func (a *Agent) Reply(ctx context.Context, prompt string, history History) (Turn, error) {
-	messages, err := history.recent(ctx)
+func (a *Agent) Reply(ctx context.Context, prompt string, history tools.ChatHistory) (Turn, error) {
+	messages, err := history.Recent(ctx)
 	if err != nil {
 		return Turn{}, fmt.Errorf("load recent messages: %w", err)
 	}
 	request := a.request(append(messages, types.Message{Role: "user", Content: prompt}), false)
-	request.Tools = historyTools()
+	request.Tools = tools.ChatHistoryDefinitions()
 	request.ToolChoice = "auto"
 	return a.run(ctx, request, history, false)
 }
@@ -64,7 +65,7 @@ func (a *Agent) request(messages []types.Message, first bool) types.AIPIRequest 
 	}
 }
 
-func (a *Agent) run(ctx context.Context, request types.AIPIRequest, history History, first bool) (Turn, error) {
+func (a *Agent) run(ctx context.Context, request types.AIPIRequest, history tools.ChatHistory, first bool) (Turn, error) {
 	callsUsed := 0
 	for range maxRounds {
 		response, err := a.provider.GetCompletion(ctx, request)
@@ -85,7 +86,7 @@ func (a *Agent) run(ctx context.Context, request types.AIPIRequest, history Hist
 			if call.ID == "" {
 				return Turn{}, errors.New("chat history tool call missing ID")
 			}
-			result, err := history.call(ctx, a.provider, call)
+			result, err := history.Call(ctx, a.provider, call)
 			if err != nil {
 				return Turn{}, err
 			}

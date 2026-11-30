@@ -6,24 +6,19 @@ import (
 	"text/template"
 )
 
-//go:embed prompts/*.go.tmpl
+//go:embed prompts/system.go.tmpl
 var promptFiles embed.FS
 
 var (
-	prompts = template.Must(template.ParseFS(promptFiles, "prompts/*.go.tmpl"))
+	prompts = template.Must(template.ParseFS(promptFiles, "prompts/system.go.tmpl"))
 
-	startPrompt            = renderPrompt("system.go.tmpl", true)
-	replyPrompt            = renderPrompt("system.go.tmpl", false)
-	searchDescription      = renderPrompt("searchDescription", nil)
-	rangeDescription       = renderPrompt("rangeDescription", nil)
-	relevanceInstructions  = renderPrompt("relevanceInstructions", nil)
-	relevanceKeepCriterion = renderPrompt("relevanceKeepCriterion", nil)
-	relevanceDropCriterion = renderPrompt("relevanceDropCriterion", nil)
+	startPrompt = renderSystemPrompt(true)
+	replyPrompt = renderSystemPrompt(false)
 )
 
-func renderPrompt(name string, data any) string {
+func renderSystemPrompt(first bool) string {
 	var output strings.Builder
-	if err := prompts.ExecuteTemplate(&output, name, data); err != nil {
+	if err := prompts.ExecuteTemplate(&output, "system.go.tmpl", first); err != nil {
 		panic(err)
 	}
 	return strings.TrimSpace(output.String())

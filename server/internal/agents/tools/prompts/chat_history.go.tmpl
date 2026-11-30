@@ -1,0 +1,16 @@
+{{define "searchDescription" -}}
+<tool>
+  <purpose>Find prior messages in the current chat that address a specific detail.</purpose>
+  <query>Describe in one sentence what you want to find.</query>
+  <search_text>Supply distinctive words for PostgreSQL full-text matching.</search_text>
+  <pagination>Offset starts at 0. Limit defaults to 10 and is capped at 50. Relevance filtering may return fewer messages than requested.</pagination>
+</tool>
+{{- end}}
+
+{{define "rangeDescription" -}}
+<tool>
+  <purpose>Read prior messages in chronological order.</purpose>
+  <start>Use -1 for the latest messages, or a zero-based offset.</start>
+  <limit>Defaults to 10 and is capped at 50.</limit>
+</tool>
+{{- end}}

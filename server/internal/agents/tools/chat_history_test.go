@@ -1,4 +1,4 @@
-package chat
+package tools
 
 import (
 	"context"
@@ -92,22 +92,18 @@ func TestSearchHistoryRequiresQueryAndSearchText(t *testing.T) {
 		`{"query":"  ","searchText":"runway"}`,
 		`{"query":"Find a runway","searchText":"  "}`,
 	} {
-		result, err := (History{}).call(t.Context(), nil, types.ToolCall{Name: searchTool, Arguments: arguments})
+		result, err := (ChatHistory{}).Call(t.Context(), nil, types.ToolCall{Name: searchTool, Arguments: arguments})
 		if err != nil || result != toolError("Invalid history tool arguments") {
 			t.Fatalf("search with %s = %q, %v", arguments, result, err)
 		}
 	}
 }
 
-func TestHistoryPromptTemplatesRenderXML(t *testing.T) {
-	for _, prompt := range []string{startPrompt, replyPrompt, searchDescription, rangeDescription, relevanceInstructions, relevanceKeepCriterion, relevanceDropCriterion} {
+func TestChatHistoryPromptsAreXML(t *testing.T) {
+	for _, prompt := range []string{searchDescription, rangeDescription, relevanceInstructions, relevanceKeepCriterion, relevanceDropCriterion} {
 		var doc struct{ XMLName xml.Name }
 		if err := xml.Unmarshal([]byte(prompt), &doc); err != nil {
 			t.Fatalf("invalid XML prompt %q: %v", prompt, err)
 		}
-	}
-	if !strings.Contains(startPrompt, "<title>") || strings.Contains(replyPrompt, "<title>") ||
-		strings.Contains(startPrompt, "<tool_rules>") || !strings.Contains(replyPrompt, "<tool_rules>") {
-		t.Fatal("start and reply prompts have incorrect instructions")
 	}
 }

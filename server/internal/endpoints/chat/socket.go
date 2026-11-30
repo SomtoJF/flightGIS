@@ -12,7 +12,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	chatagent "github.com/somtoJF/flightGIS/internal/agents/chat"
+	"github.com/somtoJF/flightGIS/internal/agents/tools"
 	"github.com/somtoJF/flightGIS/internal/endpoints/auth"
 	"github.com/somtoJF/flightGIS/internal/model"
 	"gorm.io/gorm"
@@ -69,7 +69,7 @@ func (e *Endpoint) connect(c *gin.Context) {
 }
 
 func (e *Endpoint) sendHistory(ctx context.Context, conn *websocket.Conn, chat model.Chat) bool {
-	messages, err := chatagent.NewHistory(e.db, chat.ID).Transcript(ctx)
+	messages, err := tools.NewChatHistory(e.db, chat.ID).Transcript(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx, "load chat transcript", "error", err)
 		_ = writeEvent(ctx, conn, socketEvent{Type: "error", Error: "Could not load chat history"})
