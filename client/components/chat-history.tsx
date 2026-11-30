@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { History, MessageCircle, Pin, PinOff } from "lucide-react";
@@ -9,6 +9,27 @@ import {
   setChatPinned,
   type ChatSummary,
 } from "@/lib/chat";
+
+const relativeTime = new Intl.RelativeTimeFormat("en");
+const relativeTimeUnits = [
+  ["year", 365 * 24 * 60],
+  ["month", 30 * 24 * 60],
+  ["day", 24 * 60],
+  ["hour", 60],
+  ["minute", 1],
+] as const;
+
+function formatChatAge(createdAt: string, now: number) {
+  const minutes = (Date.parse(createdAt) - now) / 60_000;
+  if (!Number.isFinite(minutes)) return "Unknown date";
+
+  for (const [unit, size] of relativeTimeUnits) {
+    if (Math.abs(minutes) >= size) {
+      return relativeTime.format(Math.trunc(minutes / size), unit);
+    }
+  }
+  return "Just now";
+}
 
 function ChatHistorySkeleton() {
   return (
@@ -38,6 +59,7 @@ function ChatHistoryGroup({
   chats,
   pinned,
   chatId,
+  now,
   onSelect,
   onPin,
   isPinning,
@@ -46,6 +68,7 @@ function ChatHistoryGroup({
   chats: ChatSummary[];
   pinned: boolean;
   chatId: string | null;
+  now: number;
   onSelect: (id: string) => void;
   onPin: (id: string, pinned: boolean) => void;
   isPinning: boolean;
@@ -62,14 +85,11 @@ function ChatHistoryGroup({
         {chats.map((chat) => {
           const pinLabel = `${pinned ? "Unpin" : "Pin"} ${chat.title}`;
           return (
-            <li
-              key={chat.externalId}
-              className="flex min-w-0 items-center gap-1"
-            >
+            <li key={chat.externalId} className="relative min-w-0">
               <Button
                 variant={chatId === chat.externalId ? "secondary" : "ghost"}
                 aria-current={chatId === chat.externalId ? "page" : undefined}
-                className="h-auto min-w-0 flex-1 flex-col items-start gap-0 px-2 py-1.5 text-left"
+                className="h-auto w-full flex-col items-start gap-0 py-1.5 pr-7 pl-1.5 text-left"
                 onClick={() => onSelect(chat.externalId)}
               >
                 <span className="w-full truncate">{chat.title}</span>
@@ -77,12 +97,13 @@ function ChatHistoryGroup({
                   dateTime={chat.createdAt}
                   className="text-xs font-normal text-muted-foreground"
                 >
-                  {new Date(chat.createdAt).toLocaleDateString()}
+                  {formatChatAge(chat.createdAt, now)}
                 </time>
               </Button>
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="xs"
+                className="absolute inset-y-0 right-0.5 my-auto disabled:pointer-events-auto"
                 aria-label={pinLabel}
                 title={pinLabel}
                 disabled={isPinning}
@@ -108,6 +129,7 @@ export default function ChatHistory({
   onSelect: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [now, setNow] = useState(Date.now);
   const queryClient = useQueryClient();
   const queryKey = chatHistoryKey(userId);
   const history = useQuery({
@@ -127,13 +149,25 @@ export default function ChatHistory({
       ]
     : [];
 
+  useEffect(() => {
+    if (!open) return;
+
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [open]);
+
+  function changeOpen(nextOpen: boolean) {
+    if (nextOpen) setNow(Date.now());
+    setOpen(nextOpen);
+  }
+
   function selectChat(id: string) {
     setOpen(false);
     onSelect(id);
   }
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={open} onOpenChange={changeOpen}>
       <Popover.Trigger
         aria-label="Chat history"
         render={<Button variant="ghost" size="icon" className="rounded-full" />}
@@ -180,6 +214,7 @@ export default function ChatHistory({
                   key={group.label}
                   {...group}
                   chatId={chatId}
+                  now={now}
                   onSelect={selectChat}
                   onPin={(id, pinned) => pin.mutate({ id, pinned })}
                   isPinning={pin.isPending}
