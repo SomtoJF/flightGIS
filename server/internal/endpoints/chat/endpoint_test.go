@@ -23,6 +23,7 @@ import (
 	_ "github.com/golang-migrate/migrate/v4/source/file"
 	"github.com/google/uuid"
 	chatagent "github.com/somtoJF/flightGIS/internal/agents/chat"
+	"github.com/somtoJF/flightGIS/internal/agents/tools"
 	"github.com/somtoJF/flightGIS/internal/aipi/types"
 	"github.com/somtoJF/flightGIS/internal/endpoints/auth"
 	"github.com/somtoJF/flightGIS/internal/model"
@@ -38,7 +39,7 @@ func TestChatLifecycle(t *testing.T) {
 	router := gin.New()
 	sessions := auth.NewEndpoint(db, "test-secret", false)
 	sessions.RegisterRoutes(router)
-	agent := chatagent.NewAgent(testProvider{}, "test-model")
+	agent := chatagent.NewAgent(testProvider{}, "test-model", tools.NewGeoapify(""))
 	NewEndpoint(db, agent, testOrigin).RegisterRoutes(router, sessions.RequireUser)
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
@@ -67,17 +68,21 @@ func TestChatLifecycle(t *testing.T) {
 	history := readEvent(t, first, "history").History
 	if history == nil || history.Title != "Survey planning" || len(history.Messages) != 2 ||
 		history.Messages[0].MessageText != "runway survey" || history.Messages[1].MessageText != "The runway cafe serves lunch." ||
+		len(history.Messages[0].Suggestions) != 0 || !slices.Equal(history.Messages[1].Suggestions, []string{"Plan a survey checklist"}) ||
 		history.Messages[0].IdExternal == uuid.Nil || history.Messages[1].IdExternal == uuid.Nil {
 		t.Fatalf("unexpected initial history: %+v", history)
 	}
 	sendTestMessage(t, first, "check history")
 	readEvent(t, first, "user_message")
-	if message := readEvent(t, first, "assistant_message").Message; message == nil || message.MessageText != "Found prior messages" {
+	if message := readEvent(t, first, "assistant_message").Message; message == nil || message.MessageText != "Found prior messages" ||
+		!slices.Equal(message.Suggestions, []string{"Summarize the survey"}) {
 		t.Fatalf("unexpected history reply: %+v", message)
 	}
 
 	second := dialChat(t, socketURL, owner, testOrigin, 101)
-	if history := readEvent(t, second, "history").History; history == nil || len(history.Messages) != 4 {
+	if history := readEvent(t, second, "history").History; history == nil || len(history.Messages) != 4 ||
+		!slices.Equal(history.Messages[1].Suggestions, []string{"Plan a survey checklist"}) ||
+		!slices.Equal(history.Messages[3].Suggestions, []string{"Summarize the survey"}) {
 		t.Fatalf("unexpected reconnected history: %+v", history)
 	}
 	sendTestMessage(t, first, "first follow-up")
@@ -92,7 +97,7 @@ func TestChatLifecycle(t *testing.T) {
 	}
 	sendTestMessage(t, first, "check search recovery")
 	readEvent(t, first, "user_message")
-	if msg := readEvent(t, first, "assistant_message").Message; msg == nil || msg.MessageText != "Search unavailable, continued with context" {
+	if msg := readEvent(t, first, "assistant_message").Message; msg == nil || msg.MessageText != "Search unavailable, continued with context" || len(msg.Suggestions) != 0 {
 		t.Fatalf("unexpected recovery reply: %+v", msg)
 	}
 
@@ -142,9 +147,12 @@ func checkChatHistory(t *testing.T, base string, owner, other *http.Client, olde
 type testProvider struct{}
 
 func (testProvider) GetCompletion(_ context.Context, request types.AIPIRequest) (types.AIPIResponse, error) {
-	if len(request.Tools) == 0 {
+	if len(request.Tools) == 2 {
 		if request.Messages[0].Content == "fail" {
 			return types.AIPIResponse{}, errors.New("provider unavailable")
+		}
+		if request.Messages[0].Content == "runway survey" {
+			return types.AIPIResponse{Content: `{"title":"Survey planning","reply":"The runway cafe serves lunch.","suggestions":["Plan a survey checklist"]}`}, nil
 		}
 		return types.AIPIResponse{Content: `{"title":"Survey planning","reply":"The runway cafe serves lunch."}`}, nil
 	}
@@ -186,7 +194,7 @@ func (testProvider) GetCompletion(_ context.Context, request types.AIPIRequest) 
 			len(searchResult) != 1 || searchResult[0].MessageText != "runway survey" {
 			return types.AIPIResponse{}, errors.New("unexpected history results")
 		}
-		return types.AIPIResponse{Content: `{"reply":"Found prior messages"}`}, nil
+		return types.AIPIResponse{Content: `{"reply":"Found prior messages","suggestions":["Summarize the survey"]}`}, nil
 	}
 	return types.AIPIResponse{Content: fmt.Sprintf(`{"reply":"Prior messages: %d"}`, len(request.Messages)-1)}, nil
 }

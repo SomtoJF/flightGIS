@@ -1,10 +1,19 @@
 import { apiUrl } from "@/lib/api";
+import type { FlightRoute, LocationAnswer, LocationChoice } from "@/lib/chat-route";
 
 export type ChatMessage = {
   id: string;
   createdAt: string;
   isUserMessage: boolean;
   messageText: string;
+  suggestions?: string[];
+  startChoices?: LocationChoice[] | null;
+  endChoices?: LocationChoice[] | null;
+  startAnswer?: LocationAnswer | null;
+  endAnswer?: LocationAnswer | null;
+  flightRoute?: FlightRoute | null;
+  startUpdate?: { resolved: LocationChoice | null };
+  endUpdate?: { resolved: LocationChoice | null };
 };
 
 export type Transcript = {

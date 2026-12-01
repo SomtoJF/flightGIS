@@ -166,3 +166,16 @@ func toolError(message string) string {
 	data, _ := json.Marshal(map[string]string{"error": message})
 	return string(data)
 }
+
+func (h ChatHistory) RouteState(ctx context.Context) (RouteState, error) {
+	var messages []model.Message
+	err := h.query(ctx).
+		Select("id_external", "is_user_message", "route_metadata", "start_choices", "end_choices", "start_answer", "end_answer").
+		Where("route_metadata IS NOT NULL OR start_answer IS NOT NULL OR end_answer IS NOT NULL").
+		Order("created_at ASC, id ASC").Find(&messages).Error
+	var state RouteState
+	for _, message := range messages {
+		state.Apply(message)
+	}
+	return state, err
+}

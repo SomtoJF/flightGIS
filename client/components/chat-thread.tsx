@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ArrowUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -8,17 +8,60 @@ import {
   InputGroupTextarea,
 } from "@/components/ui/input-group";
 import { openChatSocket, type ChatEvent, type Transcript } from "@/lib/chat";
+import { sendOnEnter } from "@/lib/chat-composer";
 
-export default function ChatThread({ chatId }: { chatId: string }) {
+import {
+  replayRoute,
+  type AnswerRequest,
+  type RouteMap,
+  type RouteRole,
+} from "@/lib/chat-route";
+import ChatMarkdown from "./chat-markdown";
+import LocationApproval from "./location-approval";
+
+type Selections = Partial<Record<RouteRole, AnswerRequest>>;
+
+export default function ChatThread({
+  chatId,
+  onRouteMapChange,
+}: {
+  chatId: string;
+  onRouteMapChange: (route: RouteMap | null) => void;
+}) {
   const [history, setHistory] = useState<Transcript | null>(null);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
-  const [status, setStatus] = useState<"connecting" | "ready" | "closed">("connecting");
+  const [status, setStatus] = useState<"connecting" | "ready" | "closed">(
+    "connecting",
+  );
   const [attempt, setAttempt] = useState(0);
   const [isSending, setIsSending] = useState(false);
+  const [selections, setSelections] = useState<Selections>({});
+  const [focusedRole, setFocusedRole] = useState<RouteRole>("start");
+  const suggestions = history?.messages.findLast(
+    (message) => !message.isUserMessage,
+  )?.suggestions;
+  const route = useMemo(() => replayRoute(history?.messages ?? []), [history]);
+  const startAnswer = currentAnswer(
+    selections.start,
+    route.start.offer?.messageId,
+  );
+  const endAnswer = currentAnswer(
+    selections.destination,
+    route.destination.offer?.messageId,
+  );
+  const startPreview =
+    startAnswer && route.start.offer?.choices[startAnswer.choiceIndex];
+  const endPreview =
+    endAnswer && route.destination.offer?.choices[endAnswer.choiceIndex];
+  const start = startPreview ?? route.start.location;
+  const destination = endPreview ?? route.destination.location;
+  const focus = (focusedRole === "start" ? startPreview : endPreview)
+    ?.coordinates;
   const socket = useRef<WebSocket | null>(null);
-  const pending = useRef(false);
+  const pending = useRef<"message" | "approval" | null>(null);
   const messages = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     const connection = openChatSocket(chatId);
@@ -33,29 +76,34 @@ export default function ChatThread({ chatId }: { chatId: string }) {
           break;
         case "user_message":
         case "assistant_message":
-          setHistory((current) => current && {
-            ...current,
-            messages: [...current.messages, update.message],
-          });
+          setHistory(
+            (current) =>
+              current && {
+                ...current,
+                messages: [...current.messages, update.message],
+              },
+          );
           if (update.type === "user_message") {
-            setDraft("");
+            if (pending.current === "message") setDraft("");
           } else {
-            pending.current = false;
+            pending.current = null;
             setIsSending(false);
           }
           break;
         case "error":
           setError(update.error);
-          pending.current = false;
+          pending.current = null;
           setIsSending(false);
           break;
       }
     };
     connection.onclose = () => {
       if (pending.current) {
-        setError("Connection lost during send. Check the transcript after reconnecting.");
+        setError(
+          "Connection lost during send. Check the transcript after reconnecting.",
+        );
       }
-      pending.current = false;
+      pending.current = null;
       setIsSending(false);
       setStatus("closed");
     };
@@ -73,58 +121,182 @@ export default function ChatThread({ chatId }: { chatId: string }) {
     if (viewport) viewport.scrollTop = viewport.scrollHeight;
   }, [history]);
 
+  const hasOffer = Boolean(route.start.offer || route.destination.offer);
+
+  useEffect(() => {
+    onRouteMapChange(
+      start || destination || route.route || hasOffer
+        ? {
+            start,
+            destination,
+            route: route.route,
+            focus,
+          }
+        : null,
+    );
+  }, [start, destination, route.route, focus, hasOffer, onRouteMapChange]);
+
+  useEffect(() => () => onRouteMapChange(null), [onRouteMapChange]);
+
   function reconnect() {
     setStatus("connecting");
     setError("");
     setAttempt((value) => value + 1);
   }
 
-  function send(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const text = draft.trim();
-    if (!text || pending.current || socket.current?.readyState !== WebSocket.OPEN) return;
+  function sendMessage(
+    messageText: string,
+    answers?: { startAnswer?: AnswerRequest; endAnswer?: AnswerRequest },
+  ) {
+    if (
+      !messageText ||
+      pending.current ||
+      status !== "ready" ||
+      socket.current?.readyState !== WebSocket.OPEN
+    )
+      return;
 
-    socket.current.send(JSON.stringify({ messageText: text }));
-    pending.current = true;
+    try {
+      socket.current.send(JSON.stringify({ messageText, ...answers }));
+    } catch {
+      setError("Could not send the message. Try again.");
+      return;
+    }
+    pending.current = answers ? "approval" : "message";
     setIsSending(true);
     setError("");
   }
 
+  function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    sendMessage(draft.trim());
+  }
+
+  function approve(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const text = [
+      startPreview && `Start: ${startPreview.locationName}`,
+      endPreview && `Destination: ${endPreview.locationName}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    if (text)
+      sendMessage(`Approved locations\n${text}`, { startAnswer, endAnswer });
+  }
+
+  function select(role: RouteRole, answer: AnswerRequest) {
+    setFocusedRole(role);
+    setSelections((current) => ({ ...current, [role]: answer }));
+  }
+
   return (
-    <section aria-label="Chat" className="flex min-w-0 flex-1 flex-col gap-3 px-4 pb-4 pt-16">
-      {history && <h1 className="wrap-anywhere text-lg font-semibold">{history.title}</h1>}
-      <div ref={messages} role="log" aria-label="Messages" className="max-h-[60dvh] min-h-0 flex-1 overflow-y-auto">
+    <section
+      aria-label="Chat"
+      className="flex min-w-0 flex-1 flex-col gap-3 px-4 pb-4 pt-16"
+    >
+      {history && (
+        <h1 className="wrap-anywhere text-lg font-semibold">{history.title}</h1>
+      )}
+      <div
+        ref={messages}
+        role="log"
+        aria-label="Messages"
+        className="max-h-[60dvh] min-h-0 flex-1 overflow-y-auto"
+      >
         {history && (
-          <ol className="grid gap-3">
+          <ol className="grid grid-cols-1 gap-3">
             {history.messages.map((message) => (
               <li
                 key={message.id}
-                className={`max-w-[90%] rounded-xl px-3 py-2 text-sm wrap-anywhere whitespace-pre-wrap ${message.isUserMessage ? "justify-self-end bg-muted" : "justify-self-start bg-background"}`}
+                className={`min-w-0 max-w-[90%] rounded-xl px-3 py-2 text-sm wrap-anywhere ${message.isUserMessage ? "justify-self-end bg-muted whitespace-pre-wrap" : "justify-self-start bg-background"}`}
               >
-                <span className="sr-only">{message.isUserMessage ? "You: " : "FlightGIS: "}</span>
-                {message.messageText}
+                <span className="sr-only">
+                  {message.isUserMessage ? "You: " : "FlightGIS: "}
+                </span>
+                {message.isUserMessage ? (
+                  message.messageText
+                ) : (
+                  <ChatMarkdown>{message.messageText}</ChatMarkdown>
+                )}
+                {message.flightRoute &&
+                  !message.messageText.includes(message.flightRoute.label) && (
+                    <span className="mt-2 block text-xs text-muted-foreground">
+                      {message.flightRoute.label}
+                    </span>
+                  )}
               </li>
             ))}
           </ol>
         )}
       </div>
-      {status === "connecting" && <p role="status" className="text-sm text-muted-foreground">Connecting to chat…</p>}
+      {status === "connecting" && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Connecting to chat…
+        </p>
+      )}
       {status === "closed" && (
         <div className="flex items-center justify-between gap-2">
-          <p role="status" className="text-sm text-muted-foreground">Chat disconnected.</p>
-          <Button type="button" size="sm" variant="outline" onClick={reconnect}>Reconnect</Button>
+          <p role="status" className="text-sm text-muted-foreground">
+            Chat disconnected.
+          </p>
+          <Button type="button" size="sm" variant="outline" onClick={reconnect}>
+            Reconnect
+          </Button>
         </div>
       )}
-      {isSending && <p role="status" className="text-sm text-muted-foreground">Waiting for a reply…</p>}
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {isSending && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Waiting for a reply…
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      <LocationApproval
+        start={route.start.offer}
+        destination={route.destination.offer}
+        selected={{ start: startAnswer, destination: endAnswer }}
+        disabled={isSending || status !== "ready"}
+        onSelect={select}
+        onSubmit={approve}
+      />
+      {suggestions && suggestions.length > 0 && (
+        <div
+          role="group"
+          aria-label="Suggested follow-ups"
+          className="flex gap-2 overflow-x-auto overscroll-x-contain p-1 -m-1"
+        >
+          {suggestions.map((suggestion) => (
+            <Button
+              key={suggestion}
+              type="button"
+              variant="outline"
+              size="sm"
+              className="rounded-full"
+              disabled={isSending || status !== "ready"}
+              onClick={() => {
+                setDraft(suggestion);
+                composer.current?.focus();
+              }}
+            >
+              {suggestion}
+            </Button>
+          ))}
+        </div>
+      )}
       <form onSubmit={send}>
         <InputGroup className="rounded-2xl bg-background">
           <InputGroupTextarea
+            ref={composer}
             aria-label="Follow-up message"
             placeholder="Ask a follow-up"
             className="max-h-48 min-h-16 overflow-y-auto px-3.5 pt-3.5"
             value={draft}
             disabled={isSending}
+            enterKeyHint="send"
+            onKeyDown={sendOnEnter}
             onChange={(event) => setDraft(event.target.value)}
           />
           <InputGroupAddon align="block-end">
@@ -143,4 +315,11 @@ export default function ChatThread({ chatId }: { chatId: string }) {
       </form>
     </section>
   );
+}
+
+function currentAnswer(
+  answer: AnswerRequest | undefined,
+  messageId: string | undefined,
+) {
+  return answer?.messageId === messageId ? answer : undefined;
 }

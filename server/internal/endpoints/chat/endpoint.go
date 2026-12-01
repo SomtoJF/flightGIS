@@ -25,7 +25,7 @@ const (
 
 type agent interface {
 	Start(context.Context, string) (chatagent.Turn, error)
-	Reply(context.Context, string, tools.ChatHistory) (chatagent.Turn, error)
+	Reply(context.Context, string, tools.ChatHistory, tools.RouteState) (chatagent.Turn, error)
 }
 
 type Endpoint struct {
@@ -49,7 +49,9 @@ func (e *Endpoint) RegisterRoutes(router *gin.Engine, requireUser gin.HandlerFun
 }
 
 type messageRequest struct {
-	MessageText string `json:"messageText"`
+	MessageText string         `json:"messageText"`
+	StartAnswer *answerRequest `json:"startAnswer"`
+	EndAnswer   *answerRequest `json:"endAnswer"`
 }
 
 func (r messageRequest) text() (string, bool) {
@@ -66,6 +68,10 @@ func (e *Endpoint) create(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, requestByteLimit)
 	if err := c.ShouldBindJSON(&request); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
+		return
+	}
+	if request.StartAnswer != nil || request.EndAnswer != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Approve locations in an existing chat"})
 		return
 	}
 	message, ok := request.text()

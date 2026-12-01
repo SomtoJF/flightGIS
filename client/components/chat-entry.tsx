@@ -4,6 +4,7 @@ import { Fraunces } from "next/font/google";
 import { Button } from "@/components/ui/button";
 import { Button as MovingBorder } from "@/components/ui/moving-border";
 import { createChat } from "@/lib/chat";
+import { sendOnEnter } from "@/lib/chat-composer";
 import {
   InputGroup,
   InputGroupAddon,
@@ -100,6 +101,8 @@ export default function ChatEntry({ username, onUpdateChat }: {
               className="max-h-48 min-h-18 overflow-y-auto px-3.5 pt-3.5"
               value={draft}
               disabled={isSubmitting}
+              enterKeyHint="send"
+              onKeyDown={sendOnEnter}
               onChange={(event) => setDraft(event.target.value)}
             />
             <InputGroupAddon align="block-end">

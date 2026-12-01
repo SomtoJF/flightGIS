@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	chatagent "github.com/somtoJF/flightGIS/internal/agents/chat"
 	"github.com/somtoJF/flightGIS/internal/agents/tools"
 	"github.com/somtoJF/flightGIS/internal/model"
 	"gorm.io/gorm"
@@ -21,7 +22,7 @@ func (e *Endpoint) startChat(ctx context.Context, userID uint, prompt string) (u
 		if err := tx.Create(&chat).Error; err != nil {
 			return err
 		}
-		if _, err := saveMessage(tx, chat.ID, true, prompt); err != nil {
+		if err := tx.Create(&model.Message{ChatID: chat.ID, IsUserMessage: true, MessageText: prompt}).Error; err != nil {
 			return err
 		}
 		turn, err := e.agent.Start(ctx, prompt)
@@ -31,13 +32,13 @@ func (e *Endpoint) startChat(ctx context.Context, userID uint, prompt string) (u
 		if err := tx.Model(&chat).Update("title", turn.Title).Error; err != nil {
 			return err
 		}
-		_, err = saveMessage(tx, chat.ID, false, turn.Reply)
-		return err
+		assistant := assistantMessage(chat.ID, turn)
+		return tx.Create(&assistant).Error
 	})
 	return chat.IdExternal, err
 }
 
-func (e *Endpoint) reply(ctx context.Context, userID uint, chatID uuid.UUID, prompt string) ([]model.Message, error) {
+func (e *Endpoint) reply(ctx context.Context, userID uint, chatID uuid.UUID, request messageRequest) ([]model.Message, error) {
 	var messages []model.Message
 	err := e.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Hold the chat row lock through generation so each turn sees its predecessor.
@@ -45,14 +46,21 @@ func (e *Endpoint) reply(ctx context.Context, userID uint, chatID uuid.UUID, pro
 		if err != nil {
 			return err
 		}
-		turn, err := e.agent.Reply(ctx, prompt, tools.NewChatHistory(tx, chat.ID))
+		history := tools.NewChatHistory(tx, chat.ID)
+		state, err := history.RouteState(ctx)
+		if err != nil {
+			return err
+		}
+		userMessage, err := approvedMessage(chat.ID, request, state)
+		if err != nil {
+			return err
+		}
+		state.Apply(userMessage)
+		turn, err := e.agent.Reply(ctx, request.MessageText, history, state)
 		if err != nil {
 			return fmt.Errorf("%w: %w", errAgent, err)
 		}
-		messages = []model.Message{
-			{ChatID: chat.ID, IsUserMessage: true, MessageText: prompt},
-			{ChatID: chat.ID, MessageText: turn.Reply},
-		}
+		messages = []model.Message{userMessage, assistantMessage(chat.ID, turn)}
 		if err := tx.Create(&messages).Error; err != nil {
 			return err
 		}
@@ -61,8 +69,14 @@ func (e *Endpoint) reply(ctx context.Context, userID uint, chatID uuid.UUID, pro
 	return messages, err
 }
 
-func saveMessage(tx *gorm.DB, chatID uint, isUser bool, text string) (model.Message, error) {
-	message := model.Message{ChatID: chatID, IsUserMessage: isUser, MessageText: text}
-	err := tx.Create(&message).Error
-	return message, err
+func assistantMessage(chatID uint, turn chatagent.Turn) model.Message {
+	message := model.Message{
+		ChatID: chatID, MessageText: turn.Reply,
+		StartChoices: turn.StartChoices, EndChoices: turn.EndChoices,
+		FlightRoute: turn.FlightRoute, RouteMetadata: turn.Metadata,
+	}
+	if len(turn.Suggestions) > 0 {
+		message.Suggestions = turn.Suggestions
+	}
+	return message
 }

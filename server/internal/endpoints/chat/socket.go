@@ -93,16 +93,20 @@ func (e *Endpoint) readTurn(ctx context.Context, conn *websocket.Conn, userID ui
 	if !ok {
 		return writeEvent(ctx, conn, socketEvent{Type: "error", Error: "Enter a message up to 8 KB"}) == nil
 	}
-	return e.sendReply(ctx, conn, userID, chatID, message)
+	request.MessageText = message
+	return e.sendReply(ctx, conn, userID, chatID, request)
 }
 
-func (e *Endpoint) sendReply(ctx context.Context, conn *websocket.Conn, userID uint, chatID uuid.UUID, prompt string) bool {
+func (e *Endpoint) sendReply(ctx context.Context, conn *websocket.Conn, userID uint, chatID uuid.UUID, request messageRequest) bool {
 	turnCtx, cancel := context.WithTimeout(ctx, turnTimeout)
 	defer cancel()
-	messages, err := e.reply(turnCtx, userID, chatID, prompt)
+	messages, err := e.reply(turnCtx, userID, chatID, request)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		_ = writeEvent(ctx, conn, socketEvent{Type: "error", Error: "Chat not found"})
 		return false
+	}
+	if errors.Is(err, errApproval) {
+		return writeEvent(ctx, conn, socketEvent{Type: "error", Error: err.Error()}) == nil
 	}
 	if err != nil {
 		slog.ErrorContext(turnCtx, "send chat reply", "error", err)

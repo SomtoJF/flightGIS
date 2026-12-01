@@ -12,6 +12,7 @@ import {
 import { useAuth } from "@/hooks/use-auth";
 import type { User } from "@/lib/auth";
 import { chatHistoryKey } from "@/lib/chat";
+import type { RouteMap } from "@/lib/chat-route";
 import ChatAuth from "./chat-auth";
 import ChatEntry from "./chat-entry";
 import ChatHistory from "./chat-history";
@@ -59,11 +60,14 @@ function ChatHeader({
   );
 }
 
+type RouteMapProps = { onRouteMapChange: (route: RouteMap | null) => void };
+
 function ChatContent({
   user,
+  onRouteMapChange,
   signOut,
   isSigningOut,
-}: {
+}: RouteMapProps & {
   user: User;
   signOut: () => void;
   isSigningOut: boolean;
@@ -121,7 +125,7 @@ function ChatContent({
         />
       </ChatHeader>
       {chatId ? (
-        <ChatThread key={chatId} chatId={chatId} />
+        <ChatThread key={chatId} chatId={chatId} onRouteMapChange={onRouteMapChange} />
       ) : (
         <ChatEntry username={user.username} onUpdateChat={openCreatedChat} />
       )}
@@ -129,7 +133,7 @@ function ChatContent({
   );
 }
 
-export default function Chat() {
+export default function Chat({ onRouteMapChange }: RouteMapProps) {
   const {
     authed,
     user,
@@ -164,6 +168,7 @@ export default function Chat() {
         <ChatContent
           key={user.id}
           user={user}
+          onRouteMapChange={onRouteMapChange}
           signOut={signOut}
           isSigningOut={isSigningOut}
         />
