@@ -1,13 +1,18 @@
 "use client";
 
-import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { AuthError, getCurrentUser, logout } from "@/lib/auth";
 
 const currentUserQuery = queryOptions({
   queryKey: ["auth", "current-user"],
   queryFn: ({ signal }) => getCurrentUser(signal),
-  retry: (failureCount, error) => failureCount < 1 &&
-    (!(error instanceof AuthError) || error.status >= 500),
+  retry: (failureCount, error) =>
+    failureCount < 1 && (!(error instanceof AuthError) || error.status >= 500),
 });
 
 export function useAuth() {
@@ -28,7 +33,8 @@ export function useAuth() {
   async function refreshSession() {
     await queryClient.cancelQueries({ queryKey: currentUserQuery.queryKey });
     const user = await queryClient.fetchQuery(currentUserQuery);
-    if (!user) throw new Error("Could not confirm your session. Try signing in again.");
+    if (!user)
+      throw new Error("Could not confirm your session. Try signing in again.");
   }
 
   return {
