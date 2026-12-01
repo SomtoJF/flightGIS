@@ -3,7 +3,9 @@ version: "3.7"
 services:
   postgres:
     container_name: flightgis
-    image: postgres:17
+    build:
+      context: .
+      dockerfile: postgres.Dockerfile
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: root
