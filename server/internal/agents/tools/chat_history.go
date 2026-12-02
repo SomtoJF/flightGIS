@@ -39,7 +39,7 @@ func (h ChatHistory) Transcript(ctx context.Context) ([]model.Message, error) {
 
 func (h ChatHistory) Recent(ctx context.Context) ([]types.Message, error) {
 	var messages []model.Message
-	if err := h.query(ctx).Order("created_at DESC, id DESC").Limit(recentLimit).Find(&messages).Error; err != nil {
+	if err := h.query(ctx).Select("is_user_message", "message_text").Order("created_at DESC, id DESC").Limit(recentLimit).Find(&messages).Error; err != nil {
 		return nil, err
 	}
 	slices.Reverse(messages)
@@ -52,6 +52,21 @@ func (h ChatHistory) Recent(ctx context.Context) ([]types.Message, error) {
 		result = append(result, types.Message{Role: role, Content: message.MessageText})
 	}
 	return result, nil
+}
+
+func (h ChatHistory) LatestZones(ctx context.Context) (string, error) {
+	var messages []model.Message
+	err := h.query(ctx).Select("id_external", "zones").
+		Where("NOT is_user_message AND zones IS NOT NULL").
+		Order("created_at DESC, id DESC").Limit(1).Find(&messages).Error
+	if err != nil || len(messages) == 0 {
+		return "", err
+	}
+	message := messages[0]
+	data, err := json.Marshal(map[string]any{
+		"messageId": message.IdExternal, "zones": message.Zones.Summaries(),
+	})
+	return string(data), err
 }
 
 func ChatHistoryDefinitions() []types.ToolDefinition {
@@ -107,7 +122,31 @@ func encodeHistoryResult(messages []model.Message, err error) (string, error) {
 	if messages == nil {
 		return toolError("Invalid history tool arguments"), nil
 	}
-	data, err := json.Marshal(messages)
+	summaries := make([]json.RawMessage, 0, len(messages))
+	for _, message := range messages {
+		zones := message.Zones
+		message.Zones = nil
+		data, err := json.Marshal(message)
+		if err != nil {
+			return "", err
+		}
+		if zones != nil {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(data, &fields); err != nil {
+				return "", err
+			}
+			fields["zones"], err = json.Marshal(zones.Summaries())
+			if err != nil {
+				return "", err
+			}
+			data, err = json.Marshal(fields)
+			if err != nil {
+				return "", err
+			}
+		}
+		summaries = append(summaries, data)
+	}
+	data, err := json.Marshal(summaries)
 	return string(data), err
 }
 
@@ -170,8 +209,8 @@ func toolError(message string) string {
 func (h ChatHistory) RouteState(ctx context.Context) (RouteState, error) {
 	var messages []model.Message
 	err := h.query(ctx).
-		Select("id_external", "is_user_message", "route_metadata", "start_choices", "end_choices", "start_answer", "end_answer").
-		Where("route_metadata IS NOT NULL OR start_answer IS NOT NULL OR end_answer IS NOT NULL").
+		Select("id_external", "is_user_message", "route_metadata", "start_choices", "end_choices", "start_answer", "end_answer", "endpoint_choices", "endpoint_answers").
+		Where("route_metadata IS NOT NULL OR start_answer IS NOT NULL OR end_answer IS NOT NULL OR endpoint_answers IS NOT NULL").
 		Order("created_at ASC, id ASC").Find(&messages).Error
 	var state RouteState
 	for _, message := range messages {

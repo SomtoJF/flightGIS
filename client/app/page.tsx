@@ -5,7 +5,7 @@ import Chat from "@/components/chat";
 import MapControls from "@/components/map-controls";
 import MapView from "@/components/map-view";
 import { Button } from "@/components/ui/button";
-import type { Coordinates, RouteMap } from "@/lib/chat-route";
+import type { AirspaceZone, Coordinates, RouteMap } from "@/lib/chat-route";
 import { initialMapState, mapReducer } from "@/lib/map-state";
 import {
   ResizableHandle,
@@ -27,6 +27,9 @@ export default function Home() {
   }, []);
   const playRoute = useCallback((map: RouteMap) => {
     dispatch({ type: "play", map });
+  }, []);
+  const showZones = useCallback((zones: AirspaceZone[]) => {
+    dispatch({ type: "showZones", zones: [...zones] });
   }, []);
   const dropPin = useCallback((coordinates: Coordinates) => {
     dispatch({ type: "dropPin", coordinates });
@@ -56,12 +59,13 @@ export default function Home() {
                 zoomRequest={zoomRequest}
                 onZoomChange={setZoom}
                 routeMap={visibleMap}
-                chatMapActive={Boolean(chatMap)}
+                chatMapActive={Boolean(chatMap || map.zones)}
                 animateRoute={Boolean(map.playback)}
                 onMapClick={dropPin}
+                zones={map.zones}
               />
             </div>
-            {(chatMap || map.manual.start || map.manual.destination) && (
+            {(chatMap || map.zones || map.manual.start || map.manual.destination) && (
               <Button
                 className="absolute top-4 right-4 z-10 min-h-11 rounded-xl shadow-lg"
                 type="button"
@@ -76,6 +80,8 @@ export default function Home() {
               onZoomChange={changeZoom}
               routeMap={visibleMap}
               onDeleteItem={(item) => dispatch({ type: "delete", item })}
+              zonesVisible={Boolean(map.zones)}
+              onRemoveZones={() => dispatch({ type: "removeZones" })}
             />
           </section>
         </ResizablePanel>
@@ -91,7 +97,7 @@ export default function Home() {
           className="grid min-w-0 md:min-h-0"
           style={{ overflow: "clip" }}
         >
-          <Chat onRouteMapChange={syncChatMap} onRoutePlay={playRoute} />
+          <Chat onRouteMapChange={syncChatMap} onRoutePlay={playRoute} onShowZones={showZones} />
         </ResizablePanel>
       </ResizablePanelGroup>
     </main>

@@ -17,9 +17,11 @@ type MapControlsProps = {
   onZoomChange: (zoom: number) => void;
   routeMap: RouteMap;
   onDeleteItem: (item: MapItem) => void;
+  zonesVisible: boolean;
+  onRemoveZones: () => void;
 };
 
-export default function MapControls({ zoom, onZoomChange, routeMap, onDeleteItem }: MapControlsProps) {
+export default function MapControls({ zoom, onZoomChange, routeMap, onDeleteItem, zonesVisible, onRemoveZones }: MapControlsProps) {
   const [expanded, setExpanded] = useState(true);
   const contentId = useId();
   const items = MAP_ITEMS.filter(({ id }) => routeMap[id]);
@@ -81,7 +83,7 @@ export default function MapControls({ zoom, onZoomChange, routeMap, onDeleteItem
             −
           </button>
         </div>
-        {items.length > 0 && (
+        {(items.length > 0 || zonesVisible) && (
           <ul aria-label="Map items" className="flex w-44 min-w-28 flex-col gap-1 self-start border-l border-neutral-300 pl-2">
             {items.map(({ id, label }) => {
               const detail = id === "route"
@@ -110,6 +112,14 @@ export default function MapControls({ zoom, onZoomChange, routeMap, onDeleteItem
                 </li>
               );
             })}
+            {zonesVisible && (
+              <li>
+                <Button type="button" variant="ghost" size="sm" onClick={onRemoveZones}>
+                  <Trash2 aria-hidden="true" />
+                  Remove zones
+                </Button>
+              </li>
+            )}
           </ul>
         )}
       </div>

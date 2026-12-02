@@ -2,7 +2,6 @@ package chat
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/somtoJF/flightGIS/internal/agents/tools"
@@ -12,33 +11,46 @@ import (
 var errApproval = errors.New("Location approval is no longer valid. Reconnect for the latest choices.")
 
 type answerRequest struct {
+	SlotID      string    `json:"slotId"`
 	MessageID   uuid.UUID `json:"messageId"`
 	ChoiceIndex *int      `json:"choiceIndex"`
 }
 
 func approvedMessage(chatID uint, request messageRequest, state tools.RouteState) (model.Message, error) {
-	start, err := validateAnswer(request.StartAnswer, state.Start)
-	if err != nil {
-		return model.Message{}, fmt.Errorf("Start: %w", err)
+	message := model.Message{ChatID: chatID, IsUserMessage: true, MessageText: request.MessageText}
+	answers := request.EndpointAnswers
+	// Legacy clients can approve original offers using the former start/end fields.
+	if request.StartAnswer != nil || request.EndAnswer != nil {
+		if len(answers) > 0 {
+			return model.Message{}, errApproval
+		}
+		if request.StartAnswer != nil {
+			answer := *request.StartAnswer
+			answer.SlotID = "start"
+			answers = append(answers, answer)
+		}
+		if request.EndAnswer != nil {
+			answer := *request.EndAnswer
+			answer.SlotID = "destination"
+			answers = append(answers, answer)
+		}
 	}
-	end, err := validateAnswer(request.EndAnswer, state.End)
-	if err != nil {
-		return model.Message{}, fmt.Errorf("Destination: %w", err)
+	seen := make(map[string]bool, len(answers))
+	for _, answer := range answers {
+		endpoint := state.Endpoint(answer.SlotID)
+		if seen[answer.SlotID] || !validAnswer(answer, endpoint) {
+			return model.Message{}, errApproval
+		}
+		seen[answer.SlotID] = true
+		index := *answer.ChoiceIndex
+		message.EndpointAnswers = append(message.EndpointAnswers, model.LocationAnswer{
+			SlotID: answer.SlotID, MessageID: answer.MessageID, ChoiceIndex: index, Location: endpoint.Choices[index],
+		})
 	}
-	return model.Message{
-		ChatID: chatID, IsUserMessage: true, MessageText: request.MessageText,
-		StartAnswer: start, EndAnswer: end,
-	}, nil
+	return message, nil
 }
 
-func validateAnswer(answer *answerRequest, endpoint tools.RouteEndpoint) (*model.LocationAnswer, error) {
-	if answer == nil {
-		return nil, nil
-	}
-	if answer.MessageID == uuid.Nil || answer.MessageID != endpoint.OfferID || answer.ChoiceIndex == nil ||
-		*answer.ChoiceIndex < 0 || *answer.ChoiceIndex >= len(endpoint.Choices) {
-		return nil, errApproval
-	}
-	index := *answer.ChoiceIndex
-	return &model.LocationAnswer{MessageID: answer.MessageID, ChoiceIndex: index, Location: endpoint.Choices[index]}, nil
+func validAnswer(answer answerRequest, endpoint *tools.RouteEndpoint) bool {
+	return endpoint != nil && answer.MessageID != uuid.Nil && answer.MessageID == endpoint.OfferID &&
+		answer.ChoiceIndex != nil && *answer.ChoiceIndex >= 0 && *answer.ChoiceIndex < len(endpoint.Choices)
 }

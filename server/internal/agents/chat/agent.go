@@ -10,6 +10,8 @@ import (
 
 	"github.com/somtoJF/flightGIS/internal/agents/tools"
 	"github.com/somtoJF/flightGIS/internal/aipi/types"
+	"github.com/somtoJF/flightGIS/internal/airspace"
+	"github.com/somtoJF/flightGIS/internal/model"
 )
 
 const (
@@ -22,20 +24,22 @@ type Agent struct {
 	provider types.AIPI
 	model    string
 	geo      tools.Geoapify
+	planner  airspace.Planner
 }
 
 type Turn struct {
 	tools.RouteTurn `json:"-"`
-	Title           string   `json:"title"`
-	Reply           string   `json:"reply"`
-	Suggestions     []string `json:"suggestions"`
+	Title           string              `json:"title"`
+	Reply           string              `json:"reply"`
+	Suggestions     []string            `json:"suggestions"`
+	Zones           model.AirspaceZones `json:"zones,omitzero"`
 }
 
-func NewAgent(provider types.AIPI, model string, geo tools.Geoapify) *Agent {
+func NewAgent(provider types.AIPI, model string, geo tools.Geoapify, planner airspace.Planner) *Agent {
 	if strings.TrimSpace(model) == "" {
 		model = DefaultModel
 	}
-	return &Agent{provider: provider, model: model, geo: geo}
+	return &Agent{provider: provider, model: model, geo: geo, planner: planner}
 }
 
 func (a *Agent) Start(ctx context.Context, prompt string) (Turn, error) {
@@ -55,6 +59,13 @@ func (a *Agent) Reply(ctx context.Context, prompt string, history tools.ChatHist
 		return Turn{}, err
 	}
 	request.SystemMessage += "\nCurrent server endpoint state (JSON data): " + string(state)
+	latestZones, err := history.LatestZones(ctx)
+	if err != nil {
+		return Turn{}, fmt.Errorf("load latest zone result: %w", err)
+	}
+	if latestZones != "" {
+		request.SystemMessage += "\nMost recent saved zone result (JSON data): " + latestZones
+	}
 	return a.run(ctx, request, history, route, false)
 }
 
@@ -77,7 +88,7 @@ func (a *Agent) request(messages []types.Message, first bool) types.AIPIRequest 
 
 func (a *Agent) run(ctx context.Context, request types.AIPIRequest, history tools.ChatHistory, state tools.RouteState, first bool) (Turn, error) {
 	callsUsed := 0
-	route := tools.NewRouteTools(a.geo, state)
+	route := tools.NewRouteTools(a.geo, state).WithPlanner(a.planner)
 	for range maxRounds {
 		response, err := a.provider.GetCompletion(ctx, request)
 		if err != nil {
@@ -86,6 +97,7 @@ func (a *Agent) run(ctx context.Context, request types.AIPIRequest, history tool
 		if len(response.ToolCalls) == 0 {
 			turn, err := parseTurn(response.Content, first)
 			turn.RouteTurn = route.Turn
+			turn.Zones = route.Zones
 			return turn, err
 		}
 		callsUsed += len(response.ToolCalls)

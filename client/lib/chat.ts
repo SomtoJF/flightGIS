@@ -1,5 +1,5 @@
 import { apiUrl } from "@/lib/api";
-import type { FlightRoute, LocationAnswer, LocationChoice } from "@/lib/chat-route";
+import type { AirspaceZone, EndpointChoice, EndpointUpdate, FlightRoute, LegacyLocationAnswer, LocationAnswer, LocationChoice } from "@/lib/chat-route";
 
 export type ChatMessage = {
   id: string;
@@ -7,11 +7,16 @@ export type ChatMessage = {
   isUserMessage: boolean;
   messageText: string;
   suggestions?: string[];
+  endpointChoices?: EndpointChoice[];
+  endpointUpdates?: EndpointUpdate[];
+  endpointAnswers?: LocationAnswer[];
+  routeInputsChanged?: boolean;
   startChoices?: LocationChoice[] | null;
   endChoices?: LocationChoice[] | null;
-  startAnswer?: LocationAnswer | null;
-  endAnswer?: LocationAnswer | null;
+  startAnswer?: LegacyLocationAnswer | null;
+  endAnswer?: LegacyLocationAnswer | null;
   flightRoute?: FlightRoute | null;
+  zones?: AirspaceZone[];
   startUpdate?: { resolved: LocationChoice | null };
   endUpdate?: { resolved: LocationChoice | null };
 };

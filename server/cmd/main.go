@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	chatagent "github.com/somtoJF/flightGIS/internal/agents/chat"
 	"github.com/somtoJF/flightGIS/internal/agents/tools"
+	"github.com/somtoJF/flightGIS/internal/airspace"
 	"github.com/somtoJF/flightGIS/internal/endpoints/auth"
 	"github.com/somtoJF/flightGIS/internal/endpoints/chat"
 	"github.com/somtoJF/flightGIS/internal/endpoints/health"
@@ -56,7 +57,7 @@ func main() {
 	r.GET("/health", healthEndpoint.HealthCheck)
 	authEndpoint := auth.NewEndpoint(dependencies.GetDB(), secret, production)
 	authEndpoint.RegisterRoutes(r)
-	agent := chatagent.NewAgent(dependencies.GetAIPIClient(), os.Getenv("CHAT_MODEL"), tools.NewGeoapify(os.Getenv("GEOAPIFY_API_KEY")))
+	agent := chatagent.NewAgent(dependencies.GetAIPIClient(), os.Getenv("CHAT_MODEL"), tools.NewGeoapify(os.Getenv("GEOAPIFY_API_KEY")), airspace.Planner{DB: dependencies.GetDB()})
 	chat.NewEndpoint(dependencies.GetDB(), agent, clientOrigin).RegisterRoutes(r, authEndpoint.RequireUser)
 
 	defer func() {

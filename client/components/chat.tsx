@@ -12,7 +12,7 @@ import {
 import { useAuth } from "@/hooks/use-auth";
 import type { User } from "@/lib/auth";
 import { chatHistoryKey, type CreatedChat } from "@/lib/chat";
-import type { RouteMap } from "@/lib/chat-route";
+import type { AirspaceZone, RouteMap } from "@/lib/chat-route";
 import ChatAuth from "./chat-auth";
 import ChatEntry from "./chat-entry";
 import ChatHistory from "./chat-history";
@@ -63,12 +63,14 @@ function ChatHeader({
 type RouteMapProps = {
   onRouteMapChange: (route: RouteMap | null) => void;
   onRoutePlay: (route: RouteMap) => void;
+  onShowZones: (zones: AirspaceZone[]) => void;
 };
 
 function ChatContent({
   user,
   onRouteMapChange,
   onRoutePlay,
+  onShowZones,
   signOut,
   isSigningOut,
 }: RouteMapProps & {
@@ -142,6 +144,7 @@ function ChatContent({
           }
           onRouteMapChange={onRouteMapChange}
           onRoutePlay={onRoutePlay}
+          onShowZones={onShowZones}
         />
       ) : (
         <ChatEntry username={user.username} onUpdateChat={openCreatedChat} />
@@ -150,7 +153,7 @@ function ChatContent({
   );
 }
 
-export default function Chat({ onRouteMapChange, onRoutePlay }: RouteMapProps) {
+export default function Chat({ onRouteMapChange, onRoutePlay, onShowZones }: RouteMapProps) {
   const {
     authed,
     user,
@@ -187,6 +190,7 @@ export default function Chat({ onRouteMapChange, onRoutePlay }: RouteMapProps) {
           user={user}
           onRouteMapChange={onRouteMapChange}
           onRoutePlay={onRoutePlay}
+          onShowZones={onShowZones}
           signOut={signOut}
           isSigningOut={isSigningOut}
         />

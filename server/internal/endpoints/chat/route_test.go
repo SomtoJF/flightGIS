@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,14 +31,14 @@ type routeTestAgent struct{}
 
 func (routeTestAgent) Start(_ context.Context, prompt string) (chatagent.Turn, error) {
 	turn := chatagent.Turn{Title: "Lagos", Reply: "Approve the location choices."}
-	turn.StartChoices = model.LocationChoices{theatre, museum}
-	turn.Metadata = &model.RouteMetadata{
-		Start: &model.EndpointUpdate{Query: "Theatre"},
-		End:   &model.EndpointUpdate{Query: "Park", Resolved: &park},
-	}
+	turn.EndpointChoices = model.EndpointChoices{{SlotID: "start", Name: model.EndpointChoiceNameStartChoice, RequestedLabel: "Theatre", Choices: model.LocationChoices{theatre, museum}}}
+	turn.Metadata = &model.RouteMetadata{Updates: []model.SlotUpdate{
+		{SlotID: "start", Name: model.EndpointChoiceNameStartChoice, EndpointUpdate: model.EndpointUpdate{Query: "Theatre"}},
+		{SlotID: "destination", Name: model.EndpointChoiceNameEndChoice, EndpointUpdate: model.EndpointUpdate{Query: "Park", Resolved: &park}},
+	}}
 	if prompt == "both ambiguous" {
-		turn.EndChoices = model.LocationChoices{park, museum}
-		turn.Metadata.End.Resolved = nil
+		turn.EndpointChoices = append(turn.EndpointChoices, model.EndpointChoice{SlotID: "destination", Name: model.EndpointChoiceNameEndChoice, RequestedLabel: "Park", Choices: model.LocationChoices{park, museum}})
+		turn.Metadata.Updates[1].Resolved = nil
 	}
 	return turn, nil
 }
@@ -47,8 +49,10 @@ func (routeTestAgent) Reply(ctx context.Context, prompt string, _ tools.ChatHist
 		return chatagent.Turn{}, errors.New("test completion failure")
 	case "replace start":
 		turn := chatagent.Turn{Reply: "Approve the new start."}
-		turn.StartChoices = model.LocationChoices{museum, theatre}
-		turn.Metadata = &model.RouteMetadata{Start: &model.EndpointUpdate{Query: "Museum"}}
+		turn.EndpointChoices = model.EndpointChoices{{SlotID: "start", Name: model.EndpointChoiceNameStartChoice, RequestedLabel: "Museum", Choices: model.LocationChoices{museum, theatre}}}
+		turn.Metadata = &model.RouteMetadata{Updates: []model.SlotUpdate{
+			{SlotID: "start", Name: model.EndpointChoiceNameStartChoice, EndpointUpdate: model.EndpointUpdate{Query: "Museum"}},
+		}}
 		return turn, nil
 	}
 	turn := chatagent.Turn{Reply: "Approve any remaining choices."}
@@ -89,20 +93,20 @@ func TestRouteApprovalReplay(t *testing.T) {
 			conn := dialChat(t, socketURL, client, testOrigin, 101)
 			initial := readEvent(t, conn, "history").History
 			offer := initial.Messages[1]
-			if len(offer.StartChoices) != 2 || offer.StartChoices[0] != theatre ||
+			if len(offer.EndpointChoices) < 1 || len(offer.EndpointChoices[0].Choices) != 2 || offer.EndpointChoices[0].Choices[0] != theatre ||
 				initial.Messages[0].StartChoices != nil || initial.Messages[0].EndChoices != nil ||
-				initial.Messages[0].StartAnswer != nil || initial.Messages[0].EndAnswer != nil || initial.Messages[0].FlightRoute != nil {
+				initial.Messages[0].EndpointChoices != nil || initial.Messages[0].EndpointAnswers != nil || initial.Messages[0].FlightRoute != nil {
 				t.Fatalf("unexpected initial transcript: %+v", initial)
 			}
 			var nullFields bool
-			err := db.Raw("SELECT start_choices IS NULL AND end_choices IS NULL AND start_answer IS NULL AND end_answer IS NULL AND flight_route IS NULL AND route_metadata IS NULL FROM messages WHERE id_external = ?", initial.Messages[0].IdExternal).Scan(&nullFields).Error
+			err := db.Raw("SELECT start_choices IS NULL AND end_choices IS NULL AND start_answer IS NULL AND end_answer IS NULL AND flight_route IS NULL AND route_metadata IS NULL AND endpoint_choices IS NULL AND endpoint_answers IS NULL FROM messages WHERE id_external = ?", initial.Messages[0].IdExternal).Scan(&nullFields).Error
 			if err != nil || !nullFields {
 				t.Fatalf("legacy-shaped message did not store SQL NULLs: %v", err)
 			}
 
 			index := 0
-			start := &answerRequest{MessageID: offer.IdExternal, ChoiceIndex: &index}
-			end := &answerRequest{MessageID: offer.IdExternal, ChoiceIndex: &index}
+			start := answerRequest{SlotID: "start", MessageID: offer.IdExternal, ChoiceIndex: &index}
+			end := answerRequest{SlotID: "destination", MessageID: offer.IdExternal, ChoiceIndex: &index}
 			send := func(request messageRequest) {
 				t.Helper()
 				if err := wsjson.Write(t.Context(), conn, request); err != nil {
@@ -113,40 +117,42 @@ func TestRouteApprovalReplay(t *testing.T) {
 			readEvent(t, conn, "error")
 			send(messageRequest{MessageText: "approve", StartAnswer: &answerRequest{MessageID: uuid.New(), ChoiceIndex: &index}})
 			readEvent(t, conn, "error")
-			send(messageRequest{MessageText: "fail approval", StartAnswer: start})
+			send(messageRequest{MessageText: "duplicate approval", EndpointAnswers: []answerRequest{start, start}})
+			readEvent(t, conn, "error")
+			send(messageRequest{MessageText: "fail approval", EndpointAnswers: []answerRequest{start}})
 			readEvent(t, conn, "error")
 
 			request := messageRequest{MessageText: "approve"}
 			wantMessages := 4
 			switch scenario {
 			case "single match retained":
-				request.StartAnswer = start
+				request.EndpointAnswers = []answerRequest{start}
 			case "partial approval":
-				request.EndAnswer = end
+				request.EndpointAnswers = []answerRequest{end}
 				send(request)
 				user := readEvent(t, conn, "user_message").Message
 				assistant := readEvent(t, conn, "assistant_message").Message
-				if user.StartAnswer != nil || user.EndAnswer == nil || user.EndAnswer.Location != park || assistant.FlightRoute != nil {
+				if len(user.EndpointAnswers) != 1 || user.EndpointAnswers[0].SlotID != "destination" || user.EndpointAnswers[0].Location != park || assistant.FlightRoute != nil {
 					t.Fatalf("unexpected partial approval: %+v %+v", user, assistant)
 				}
 				reopened := dialChat(t, socketURL, client, testOrigin, 101)
 				if transcript := readEvent(t, reopened, "history").History; len(transcript.Messages) != 4 ||
-					len(transcript.Messages[1].StartChoices) != 2 || transcript.Messages[2].EndAnswer == nil {
+					len(transcript.Messages[1].EndpointChoices) != 2 || len(transcript.Messages[2].EndpointAnswers) != 1 {
 					t.Fatalf("pending offer and answer lost on reconnect: %+v", transcript)
 				}
-				request.StartAnswer, request.EndAnswer = start, nil
+				request.EndpointAnswers = []answerRequest{start}
 				wantMessages += 2
 			case "both ambiguous":
-				request.StartAnswer, request.EndAnswer = start, end
+				request.EndpointAnswers = []answerRequest{start, end}
 			}
 			send(request)
 			user := readEvent(t, conn, "user_message").Message
 			preview := readEvent(t, conn, "assistant_message").Message
-			if user.StartAnswer == nil || user.StartAnswer.Location != theatre || user.StartAnswer.MessageID != offer.IdExternal ||
-				preview.FlightRoute == nil || preview.FlightRoute.Geometry.Coordinates != [2][2]float64{{3.38, 6.52}, {3.4, 6.45}} {
+			if len(user.EndpointAnswers) < 1 || user.EndpointAnswers[0].Location != theatre || user.EndpointAnswers[0].MessageID != offer.IdExternal ||
+				preview.FlightRoute == nil || !slices.Equal(preview.FlightRoute.Geometry.Coordinates, [][2]float64{{3.38, 6.52}, {3.4, 6.45}}) {
 				t.Fatalf("unexpected approval or route: %+v %+v", user, preview)
 			}
-			if scenario == "both ambiguous" && (user.EndAnswer == nil || user.EndAnswer.Location != park) {
+			if scenario == "both ambiguous" && (len(user.EndpointAnswers) != 2 || user.EndpointAnswers[1].Location != park) {
 				t.Fatalf("destination approval missing: %+v", user)
 			}
 			send(request)
@@ -154,25 +160,25 @@ func TestRouteApprovalReplay(t *testing.T) {
 
 			reconnected := dialChat(t, socketURL, client, testOrigin, 101)
 			saved := readEvent(t, reconnected, "history").History.Messages
-			if len(saved) != wantMessages || *saved[len(saved)-1].FlightRoute != *preview.FlightRoute ||
-				*saved[len(saved)-2].StartAnswer != *user.StartAnswer || saved[1].StartChoices[0] != theatre {
+			if len(saved) != wantMessages || !reflect.DeepEqual(saved[len(saved)-1].FlightRoute, preview.FlightRoute) ||
+				!slices.Equal(saved[len(saved)-2].EndpointAnswers, user.EndpointAnswers) || saved[1].EndpointChoices[0].Choices[0] != theatre {
 				t.Fatalf("unexpected replay: %+v", saved)
 			}
 			var stored model.Message
 			if err := db.Where("id_external = ?", offer.IdExternal).First(&stored).Error; err != nil ||
-				stored.RouteMetadata == nil || stored.RouteMetadata.Start.Query != "Theatre" {
+				stored.RouteMetadata == nil || stored.RouteMetadata.Updates[0].Query != "Theatre" {
 				t.Fatalf("endpoint metadata did not round trip: %+v, %v", stored.RouteMetadata, err)
 			}
-			if scenario == "single match retained" && (stored.RouteMetadata.End.Resolved == nil || *stored.RouteMetadata.End.Resolved != park) {
+			if scenario == "single match retained" && (stored.RouteMetadata.Updates[1].Resolved == nil || *stored.RouteMetadata.Updates[1].Resolved != park) {
 				t.Fatal("the unambiguous endpoint was lost")
 			}
 
 			sendTestMessage(t, conn, "replace start")
 			readEvent(t, conn, "user_message")
 			newOffer := readEvent(t, conn, "assistant_message").Message
-			send(messageRequest{MessageText: "approve stale", StartAnswer: start})
+			send(messageRequest{MessageText: "approve stale", EndpointAnswers: []answerRequest{start}})
 			readEvent(t, conn, "error")
-			send(messageRequest{MessageText: "approve new", StartAnswer: &answerRequest{MessageID: newOffer.IdExternal, ChoiceIndex: &index}})
+			send(messageRequest{MessageText: "approve new", EndpointAnswers: []answerRequest{{SlotID: "start", MessageID: newOffer.IdExternal, ChoiceIndex: &index}}})
 			readEvent(t, conn, "user_message")
 			newPreview := readEvent(t, conn, "assistant_message").Message
 			if newPreview.FlightRoute == nil || newPreview.FlightRoute.Geometry.Coordinates[0] != [2]float64{3.402, 6.446} {

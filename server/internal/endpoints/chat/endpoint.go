@@ -49,9 +49,10 @@ func (e *Endpoint) RegisterRoutes(router *gin.Engine, requireUser gin.HandlerFun
 }
 
 type messageRequest struct {
-	MessageText string         `json:"messageText"`
-	StartAnswer *answerRequest `json:"startAnswer"`
-	EndAnswer   *answerRequest `json:"endAnswer"`
+	EndpointAnswers []answerRequest `json:"endpointAnswers"`
+	MessageText     string          `json:"messageText"`
+	StartAnswer     *answerRequest  `json:"startAnswer"`
+	EndAnswer       *answerRequest  `json:"endAnswer"`
 }
 
 type chatCreation struct {
@@ -80,7 +81,7 @@ func (e *Endpoint) create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return
 	}
-	if request.StartAnswer != nil || request.EndAnswer != nil {
+	if len(request.EndpointAnswers) > 0 || request.StartAnswer != nil || request.EndAnswer != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Approve locations in an existing chat"})
 		return
 	}

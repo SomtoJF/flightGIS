@@ -18,27 +18,31 @@ import { sendOnEnter } from "@/lib/chat-composer";
 import {
   replayRoute,
   routePlayback,
+  routeMapFromState,
+  selectedAnswer,
+  slotLabel,
+  type AirspaceZone,
   type AnswerRequest,
-  type LocationChoice,
-  type MapPin,
+  type LocationOffer,
   type RouteMap,
-  type RouteRole,
 } from "@/lib/chat-route";
 import ChatMarkdown from "./chat-markdown";
 import LocationApproval from "./location-approval";
 
-type Selections = Partial<Record<RouteRole, AnswerRequest>>;
+type Selections = Record<string, AnswerRequest | undefined>;
 
 export default function ChatThread({
   chatId,
   initialSuggestions,
   onRouteMapChange,
   onRoutePlay,
+  onShowZones,
 }: {
   chatId: string;
   initialSuggestions?: MessageSuggestions;
   onRouteMapChange: (route: RouteMap | null) => void;
   onRoutePlay: (route: RouteMap) => void;
+  onShowZones: (zones: AirspaceZone[]) => void;
 }) {
   const [history, setHistory] = useState<Transcript | null>(null);
   const [draft, setDraft] = useState("");
@@ -49,7 +53,7 @@ export default function ChatThread({
   const [attempt, setAttempt] = useState(0);
   const [isSending, setIsSending] = useState(false);
   const [selections, setSelections] = useState<Selections>({});
-  const [focusedRole, setFocusedRole] = useState<RouteRole>("start");
+  const [focusedSlot, setFocusedSlot] = useState<string>();
   const [liveSuggestions, setLiveSuggestions] = useState(initialSuggestions);
   const latestAssistant = history?.messages.findLast(
     (message) => !message.isUserMessage,
@@ -58,18 +62,6 @@ export default function ChatThread({
     ? liveSuggestions?.prompts
     : undefined;
   const route = useMemo(() => replayRoute(history?.messages ?? []), [history]);
-  const startAnswer = currentAnswer(
-    selections.start,
-    route.start.offer?.messageId,
-  );
-  const endAnswer = currentAnswer(
-    selections.destination,
-    route.destination.offer?.messageId,
-  );
-  const startPreview =
-    startAnswer && route.start.offer?.choices[startAnswer.choiceIndex];
-  const endPreview =
-    endAnswer && route.destination.offer?.choices[endAnswer.choiceIndex];
   const socket = useRef<WebSocket | null>(null);
   const pending = useRef<"message" | "approval" | null>(null);
   const messages = useRef<HTMLDivElement>(null);
@@ -140,21 +132,8 @@ export default function ChatThread({
   useEffect(() => {
     // The first snapshot comes from history. Unmount resets the map separately.
     if (!history) return;
-    const start = previewPin(startPreview, startAnswer) ?? route.start.location;
-    const destination = previewPin(endPreview, endAnswer) ?? route.destination.location;
-    const focus = (focusedRole === "start" ? startPreview : endPreview)
-      ? focusedRole
-      : start ? "start" : destination ? "destination" : undefined;
-    const startOffer = route.start.offer?.messageId;
-    const endOffer = route.destination.offer?.messageId;
-    onRouteMapChange({
-      start,
-      destination,
-      route: route.route,
-      focus,
-      offerKey: startOffer || endOffer ? `${startOffer ?? ""}:${endOffer ?? ""}` : undefined,
-    });
-  }, [history, startPreview, startAnswer, endPreview, endAnswer, route, focusedRole, onRouteMapChange]);
+    onRouteMapChange(routeMapFromState(route, selections, focusedSlot));
+  }, [history, route, selections, focusedSlot, onRouteMapChange]);
 
   useEffect(() => () => onRouteMapChange(null), [onRouteMapChange]);
 
@@ -172,7 +151,7 @@ export default function ChatThread({
 
   function sendMessage(
     messageText: string,
-    answers?: { startAnswer?: AnswerRequest; endAnswer?: AnswerRequest },
+    answers?: AnswerRequest[],
   ) {
     if (
       !messageText ||
@@ -183,7 +162,7 @@ export default function ChatThread({
       return;
 
     try {
-      socket.current.send(JSON.stringify({ messageText, ...answers }));
+      socket.current.send(JSON.stringify({ messageText, endpointAnswers: answers }));
     } catch {
       setError("Could not send the message. Try again.");
       return;
@@ -198,49 +177,35 @@ export default function ChatThread({
     sendMessage(draft.trim());
   }
 
-  function approve(event: FormEvent<HTMLFormElement>, messageId: string) {
+  function approve(event: FormEvent<HTMLFormElement>, offer: LocationOffer) {
     event.preventDefault();
-    const approvedStart = currentAnswer(startAnswer, messageId);
-    const approvedEnd = currentAnswer(endAnswer, messageId);
-    const text = [
-      approvedStart && startPreview && `Start: ${startPreview.locationName}`,
-      approvedEnd && endPreview && `Destination: ${endPreview.locationName}`,
-    ]
-      .filter(Boolean)
-      .join("\n");
-    if (text)
-      sendMessage(`Approved locations\n${text}`, {
-        startAnswer: approvedStart,
-        endAnswer: approvedEnd,
-      });
+    const answer = selectedAnswer(offer, selections);
+    const location = answer && offer.choices[answer.choiceIndex];
+    if (location) {
+      sendMessage(
+        `Approved ${slotLabel(offer.name, offer.slotId).toLowerCase()} — ${location.locationName}`,
+        [answer],
+      );
+    }
   }
 
-  function select(role: RouteRole, answer: AnswerRequest) {
-    setFocusedRole(role);
-    setSelections((current) => ({ ...current, [role]: answer }));
+  function select(answer: AnswerRequest) {
+    setFocusedSlot(answer.slotId);
+    setSelections((current) => ({ ...current, [answer.slotId]: answer }));
   }
 
   function renderApproval(messageId: string) {
-    const startOffer = route.start.offer?.messageId === messageId
-      ? route.start.offer
-      : undefined;
-    const endOffer = route.destination.offer?.messageId === messageId
-      ? route.destination.offer
-      : undefined;
-    if (!startOffer && !endOffer) return null;
-
-    return (
-      <LocationApproval
-        start={startOffer}
-        destination={endOffer}
-        selected={{
-          start: currentAnswer(startAnswer, messageId),
-          destination: currentAnswer(endAnswer, messageId),
-        }}
-        disabled={isSending || status !== "ready"}
-        onSelect={select}
-        onSubmit={(event) => approve(event, messageId)}
-      />
+    return Array.from(route.slots.values(), ({ offer }) =>
+      offer?.messageId === messageId && (
+        <LocationApproval
+          key={offer.slotId}
+          offer={offer}
+          selected={selectedAnswer(offer, selections)}
+          disabled={isSending || status !== "ready"}
+          onSelect={select}
+          onSubmit={(event) => approve(event, offer)}
+        />
+      ),
     );
   }
 
@@ -260,7 +225,7 @@ export default function ChatThread({
       >
         {history && (
           <ol className="grid grid-cols-1 gap-3">
-            {history.messages.map((message) => (
+            {history.messages.map(({ zones, ...message }) => (
               <li
                 key={message.id}
                 className={`min-w-0 max-w-[90%] rounded-xl px-3 py-2 text-sm wrap-anywhere ${message.isUserMessage ? "justify-self-end bg-muted whitespace-pre-wrap" : "justify-self-start bg-background"}`}
@@ -279,7 +244,27 @@ export default function ChatThread({
                       {message.flightRoute.label}
                     </span>
                   )}
-                {message.flightRoute && (
+                {message.flightRoute?.geometry?.coordinates?.length ? (
+                  <span className="mt-1 block text-xs text-muted-foreground">
+                    {(message.flightRoute.distanceMeters / 1000).toFixed(2)} km
+                  </span>
+                ) : null}
+                {message.flightRoute?.coverage && (
+                  <div className="mt-1 text-xs text-muted-foreground">
+                    {message.flightRoute.coverage.status === "stale" && (
+                      <p>The airport snapshot is stale.</p>
+                    )}
+                    {message.flightRoute.coverage.status === "partial" && (
+                      <p>The airport catalog covers part of this route.</p>
+                    )}
+                    <p>Unchecked · {message.flightRoute.coverage.unchecked.join(", ")}</p>
+                    {message.flightRoute.coverage.datasets?.map((dataset) => dataset.boundaryAttribution && (
+                      <p key={dataset.country}>Coverage boundary · {dataset.boundaryAttribution}</p>
+                    ))}
+                  </div>
+                )}
+                {(message.flightRoute?.geometry?.coordinates?.length ||
+                  message.flightRoute?.keepOutZones?.length) ? (
                   <Button
                     type="button"
                     size="sm"
@@ -288,7 +273,19 @@ export default function ChatThread({
                     onClick={() => playRoute(message.id)}
                   >
                     <Play aria-hidden="true" />
-                    Play route
+                    {message.flightRoute.geometry?.coordinates?.length ? "Play route" : "Show conflict on map"}
+                  </Button>
+                ) : null}
+                {zones && zones.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="mt-2 rounded-full"
+                    onClick={() => onShowZones(zones)}
+                  >
+                    <Play aria-hidden="true" />
+                    Show zones
                   </Button>
                 )}
                 {renderApproval(message.id)}
@@ -375,18 +372,4 @@ export default function ChatThread({
       </form>
     </section>
   );
-}
-
-function currentAnswer(
-  answer: AnswerRequest | undefined,
-  messageId: string | undefined,
-) {
-  return answer?.messageId === messageId ? answer : undefined;
-}
-
-function previewPin(
-  location: LocationChoice | undefined,
-  answer: AnswerRequest | undefined,
-): MapPin | undefined {
-  if (location && answer) return { ...location, id: `${answer.messageId}:${answer.choiceIndex}` };
 }

@@ -1,10 +1,11 @@
-import type { Coordinates, MapItem, RouteMap } from "./chat-route";
+import { mapPin, type AirspaceZone, type Coordinates, type MapItem, type RouteMap } from "./chat-route";
 
 type MapState = {
   manual: RouteMap;
   lastChatMap: RouteMap | null;
   live: RouteMap | null;
   playback: RouteMap | null;
+  zones: AirspaceZone[] | null;
 };
 
 export const initialMapState: MapState = {
@@ -12,12 +13,15 @@ export const initialMapState: MapState = {
   lastChatMap: null,
   live: null,
   playback: null,
+  zones: null,
 };
 
 type MapAction =
   | { type: "dropPin"; coordinates: Coordinates }
   | { type: "syncChat"; map: RouteMap | null }
   | { type: "play"; map: RouteMap }
+  | { type: "showZones"; zones: AirspaceZone[] }
+  | { type: "removeZones" }
   | { type: "delete"; item: MapItem }
   | { type: "clear" };
 
@@ -33,6 +37,10 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       return syncChatMap(state, action.map);
     case "play":
       return { ...state, playback: action.map };
+    case "showZones":
+      return { ...state, zones: action.zones };
+    case "removeZones":
+      return { ...state, zones: null };
     case "delete":
       return deleteMapItem(state, action.item);
     case "clear":
@@ -41,29 +49,33 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
 }
 
 function syncChatMap(state: MapState, next: RouteMap | null): MapState {
-  if (!next) return { ...state, lastChatMap: null, live: null, playback: null };
+  if (!next) return { ...state, lastChatMap: null, live: null, playback: null, zones: null };
 
   const { lastChatMap, live } = state;
   const startChanged = lastChatMap?.start?.id !== next.start?.id;
   const destinationChanged = lastChatMap?.destination?.id !== next.destination?.id;
   const routeChanged = lastChatMap?.route?.id !== next.route?.id;
+  const previousPins = lastChatMap?.pins ?? {};
+  const nextPins = next.pins ?? {};
+  const pinsChanged = Object.keys(previousPins).length !== Object.keys(nextPins).length ||
+    Object.entries(nextPins).some(([slot, pin]) => previousPins[slot]?.id !== pin.id);
   const focusChanged = lastChatMap?.focus !== next.focus ||
-    (next.focus === "start" && startChanged) ||
-    (next.focus === "destination" && destinationChanged);
+    (next.focus && mapPin(lastChatMap ?? {}, next.focus)?.id !== mapPin(next, next.focus)?.id);
   if (
-    !startChanged && !destinationChanged && !routeChanged && !focusChanged &&
+    !startChanged && !destinationChanged && !pinsChanged && !routeChanged && !focusChanged &&
     lastChatMap?.offerKey === next.offerKey
   ) return state;
 
-  // Keep local removals unless the transcript changes that item.
+  // Keep local removals until the corresponding transcript item changes.
   const updated: RouteMap = {
     start: startChanged ? next.start : live?.start,
     destination: destinationChanged ? next.destination : live?.destination,
+    pins: pinsChanged ? next.pins : live?.pins,
     route: routeChanged ? next.route : live?.route,
     offerKey: next.offerKey,
   };
   const focus = focusChanged ? next.focus : live?.focus;
-  if (focus && updated[focus]) {
+  if (focus && mapPin(updated, focus)) {
     updated.focus = focus;
   } else if (startChanged && updated.start) {
     updated.focus = "start";
@@ -74,7 +86,7 @@ function syncChatMap(state: MapState, next: RouteMap | null): MapState {
   return {
     ...state,
     lastChatMap: next,
-    live: updated.start || updated.destination || updated.route || updated.offerKey ? updated : null,
+    live: updated.start || updated.destination || updated.route || updated.offerKey || Object.keys(updated.pins ?? {}).length ? updated : null,
     playback: null,
   };
 }

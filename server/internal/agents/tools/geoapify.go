@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/somtoJF/flightGIS/internal/airspace"
 	"github.com/somtoJF/flightGIS/internal/model"
 )
 
@@ -103,13 +104,22 @@ type batchResponse struct {
 }
 
 func (g Geoapify) resolveBatch(ctx context.Context, start, destination locationQuery) (lookupResult, lookupResult) {
+	results := g.resolveMany(ctx, []batchInput{{"start", start.params()}, {"destination", destination.params()}})
+	return results["start"], results["destination"]
+}
+
+func (g Geoapify) resolveMany(ctx context.Context, inputs []batchInput) map[string]lookupResult {
+	results := make(map[string]lookupResult, len(inputs))
+	for _, input := range inputs {
+		results[input.ID] = failedLookup()
+	}
 	payload, err := json.Marshal(struct {
 		API      string       `json:"api"`
 		Priority int          `json:"priority"`
 		Inputs   []batchInput `json:"inputs"`
-	}{geocodePath, 1, []batchInput{{"start", start.params()}, {"destination", destination.params()}}})
+	}{geocodePath, 1, inputs})
 	if err != nil {
-		return failedLookup(), failedLookup()
+		return results
 	}
 	var response batchResponse
 	status, err := g.request(ctx, http.MethodPost, batchPath, url.Values{}, payload, &response)
@@ -122,15 +132,14 @@ func (g Geoapify) resolveBatch(ctx context.Context, start, destination locationQ
 		status, err = g.request(ctx, http.MethodGet, batchPath, url.Values{"id": {jobID}}, nil, &response)
 	}
 	if err != nil || status != http.StatusOK {
-		return failedLookup(), failedLookup()
+		return results
 	}
-	results := map[string]lookupResult{"start": failedLookup(), "destination": failedLookup()}
 	for _, item := range response.Results {
 		if _, ok := results[item.ID]; ok && (len(item.Error) == 0 || string(item.Error) == "null") {
 			results[item.ID] = parseCandidates(item.Result)
 		}
 	}
-	return results["start"], results["destination"]
+	return results
 }
 
 func waitForBatch(ctx context.Context, interval time.Duration) error {
@@ -175,6 +184,7 @@ func parseCandidates(raw json.RawMessage) lookupResult {
 				Lng        *float64 `json:"lon"`
 				Lat        *float64 `json:"lat"`
 				Formatted  string   `json:"formatted"`
+				PlaceID    string   `json:"place_id"`
 				Datasource struct {
 					Attribution string `json:"attribution"`
 				} `json:"datasource"`
@@ -199,7 +209,7 @@ func parseCandidates(raw json.RawMessage) lookupResult {
 		if p.Datasource.Attribution != "" {
 			attribution += " · " + p.Datasource.Attribution
 		}
-		choices = append(choices, model.Location{LocationName: name, Coordinates: point, Attribution: attribution})
+		choices = append(choices, model.Location{LocationName: name, Coordinates: point, Attribution: attribution, PlaceID: p.PlaceID})
 		if len(choices) == 5 {
 			break
 		}
@@ -215,4 +225,43 @@ func parseCandidates(raw json.RawMessage) lookupResult {
 	default:
 		return lookupResult{Choices: choices}
 	}
+}
+
+// placeArea requests only the selected place's details feature.
+func (g Geoapify) placeArea(ctx context.Context, placeID string) (json.RawMessage, string, error) {
+	if placeID == "" {
+		return nil, "", nil
+	}
+	params := url.Values{"id": {placeID}, "features": {"details"}}
+	var result struct {
+		Features []struct {
+			Geometry   json.RawMessage `json:"geometry"`
+			Properties struct {
+				PlaceID     string `json:"place_id"`
+				FeatureType string `json:"feature_type"`
+				Datasource  struct {
+					Attribution string `json:"attribution"`
+				} `json:"datasource"`
+			} `json:"properties"`
+		} `json:"features"`
+	}
+	status, err := g.request(ctx, http.MethodGet, "/v2/place-details", params, nil, &result)
+	if err != nil || (status != http.StatusOK && status != http.StatusNotFound) {
+		return nil, "", errors.New("Place Details unavailable. Retry this avoid area.")
+	}
+	for _, feature := range result.Features {
+		props := feature.Properties
+		if props.FeatureType != "details" || (props.PlaceID != "" && props.PlaceID != placeID) {
+			continue
+		}
+		area, err := airspace.ParseArea(feature.Geometry)
+		if err == nil && len(area) > 0 {
+			attribution := "Geoapify"
+			if props.Datasource.Attribution != "" {
+				attribution += " · " + props.Datasource.Attribution
+			}
+			return area, attribution, nil
+		}
+	}
+	return nil, "", nil
 }

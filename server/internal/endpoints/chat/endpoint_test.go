@@ -25,6 +25,7 @@ import (
 	chatagent "github.com/somtoJF/flightGIS/internal/agents/chat"
 	"github.com/somtoJF/flightGIS/internal/agents/tools"
 	"github.com/somtoJF/flightGIS/internal/aipi/types"
+	"github.com/somtoJF/flightGIS/internal/airspace"
 	"github.com/somtoJF/flightGIS/internal/endpoints/auth"
 	"github.com/somtoJF/flightGIS/internal/model"
 	"gorm.io/driver/postgres"
@@ -39,7 +40,7 @@ func TestChatLifecycle(t *testing.T) {
 	router := gin.New()
 	sessions := auth.NewEndpoint(db, "test-secret", false)
 	sessions.RegisterRoutes(router)
-	agent := chatagent.NewAgent(testProvider{}, "test-model", tools.NewGeoapify(""))
+	agent := chatagent.NewAgent(testProvider{}, "test-model", tools.NewGeoapify(""), airspace.Planner{})
 	NewEndpoint(db, agent, testOrigin).RegisterRoutes(router, sessions.RequireUser)
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
@@ -110,8 +111,18 @@ func TestChatLifecycle(t *testing.T) {
 
 	checkChatHistory(t, server.URL, owner, other, created.ChatID)
 	checkChatForeignKeys(t, db, created.ChatID)
-	if err := migrations.Down(); err != nil {
-		t.Fatalf("roll back migrations: %v", err)
+	var ownsPostGIS bool
+	if err := db.Raw("SELECT extnamespace = current_schema()::regnamespace FROM pg_extension WHERE extname = 'postgis'").Row().Scan(&ownsPostGIS); err != nil {
+		t.Fatal(err)
+	}
+	var rollbackErr error
+	if ownsPostGIS {
+		rollbackErr = migrations.Down()
+	} else {
+		rollbackErr = migrations.Steps(-2) // Leave the shared PostGIS extension installed.
+	}
+	if rollbackErr != nil {
+		t.Fatalf("roll back migrations: %v", rollbackErr)
 	}
 }
 
@@ -154,7 +165,8 @@ func checkChatHistory(t *testing.T, base string, owner, other *http.Client, olde
 type testProvider struct{}
 
 func (testProvider) GetCompletion(_ context.Context, request types.AIPIRequest) (types.AIPIResponse, error) {
-	if len(request.Tools) == 2 {
+	schema, _ := request.ResponseSchema.(map[string]any)
+	if properties, ok := schema["properties"].(map[string]any); ok && properties["title"] != nil {
 		if request.Messages[0].Content == "fail" {
 			return types.AIPIResponse{}, errors.New("provider unavailable")
 		}
@@ -259,7 +271,7 @@ func chatTestDB(t *testing.T) (*gorm.DB, *migrate.Migrate) {
 		t.Fatal(err)
 	}
 	query := address.Query()
-	query.Set("search_path", schema)
+	query.Set("search_path", schema+",public")
 	address.RawQuery = query.Encode()
 	migrations, err := migrate.New("file://../../../migrations", address.String())
 	if err != nil {

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/somtoJF/flightGIS/internal/airspace"
 	"github.com/somtoJF/flightGIS/internal/model"
 )
 
@@ -172,13 +174,13 @@ func TestComputeRouteRequiresApproval(t *testing.T) {
 	const points = `{"start":{"lng":3.38,"lat":6.52},"end":{"lng":3.4,"lat":6.45}}`
 	for _, query := range []string{"Theatre", "National Theatre, Lagos"} {
 		route.resolve(t.Context(), fmt.Sprintf(`{"start":{"query":%q}}`, query))
-		if result, ok := route.compute(points).(lookupResult); !ok || result.Error == "" || route.Turn.FlightRoute != nil {
+		if result, ok := route.compute(t.Context(), points).(lookupResult); !ok || result.Error == "" || route.Turn.FlightRoute != nil {
 			t.Fatalf("ambiguous endpoint accepted: %+v", result)
 		}
 	}
-	route.state.Apply(model.Message{IsUserMessage: true, StartAnswer: &model.LocationAnswer{Location: route.Turn.StartChoices[0]}})
-	result, ok := route.compute(points).(*model.FlightRoute)
-	if !ok || result.Label != directPreviewLabel || result.Geometry.Type != "LineString" ||
+	route.state.Apply(model.Message{IsUserMessage: true, StartAnswer: &model.LocationAnswer{Location: route.Turn.EndpointChoices[0].Choices[0]}})
+	result, ok := route.compute(t.Context(), points).(*model.FlightRoute)
+	if !ok || result.Status != "preview" || result.Geometry.Type != "LineString" ||
 		result.DistanceMeters < 8000 || result.DistanceMeters > 8200 {
 		t.Fatalf("unexpected preview: %+v", result)
 	}
@@ -187,12 +189,68 @@ func TestComputeRouteRequiresApproval(t *testing.T) {
 		`{"start":{"lng":3.38,"lat":91},"end":{"lng":3.4,"lat":6.45}}`,
 		`{"start":{"lng":3.39,"lat":6.52},"end":{"lng":3.4,"lat":6.45}}`,
 	} {
-		if _, ok := route.compute(args).(lookupResult); !ok {
+		if _, ok := route.compute(t.Context(), args).(lookupResult); !ok {
 			t.Fatalf("accepted invalid or mismatched coordinates: %s", args)
 		}
 	}
 	route.state.Start.Resolved = &park
-	if _, ok := route.compute(`{"start":{"lng":3.4,"lat":6.45},"end":{"lng":3.4,"lat":6.45}}`).(lookupResult); !ok {
+	if _, ok := route.compute(t.Context(), `{"start":{"lng":3.4,"lat":6.45},"end":{"lng":3.4,"lat":6.45}}`).(lookupResult); !ok {
 		t.Fatal("accepted identical endpoints")
+	}
+}
+
+func TestOrderedSlotsAndExactAvoidBoundary(t *testing.T) {
+	const approvedID = "exact-park-id"
+	const square = `{"type":"Polygon","coordinates":[[[3.3,6.4],[3.5,6.4],[3.5,6.6],[3.3,6.6],[3.3,6.4]]]}`
+	const parkChoice = `{"properties":{"lon":3.4,"lat":6.45,"formatted":"Selected park","place_id":"exact-park-id"}}`
+	var details atomic.Int32
+	geo := testGeoapify(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case batchPath:
+			var request struct{ Inputs []batchInput }
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+				return
+			}
+			if len(request.Inputs) != 3 || request.Inputs[0].ID != "waypoint-01" ||
+				request.Inputs[1].ID != "waypoint-02" || request.Inputs[2].ID != "avoid-01" {
+				t.Errorf("unexpected route slots: %+v", request.Inputs)
+			}
+			fmt.Fprintf(w, `{"results":[{"id":"waypoint-02","result":%s},{"id":"avoid-01","result":%s},{"id":"waypoint-01","result":%s}]}`,
+				collection(secondMatch, firstMatch), collection(parkChoice), collection(firstMatch, secondMatch))
+		case "/v2/place-details":
+			if r.URL.Query().Get("id") != approvedID || r.URL.Query().Get("features") != "details" {
+				t.Errorf("unexpected place details lookup: %s", r.URL)
+			}
+			details.Add(1)
+			fmt.Fprint(w, collection(
+				`{"properties":{"place_id":"other","feature_type":"details"},"geometry":`+square+`}`,
+				`{"properties":{"place_id":"exact-park-id","feature_type":"details","datasource":{"attribution":"© OpenStreetMap"}},"geometry":`+square+`}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	})
+	route := NewRouteTools(geo, RouteState{})
+	route.resolve(t.Context(), `{"waypoints":[{"query":"First"},{"query":"Second"}],"avoid":[{"query":"Park"}]}`)
+	if len(route.Turn.EndpointChoices) != 3 || route.Turn.EndpointChoices[2].Choices[0].PlaceID != approvedID || details.Load() != 0 {
+		t.Fatalf("unexpected offers: %+v", route.Turn.EndpointChoices)
+	}
+
+	offer := model.Message{IdExternal: uuid.New(), EndpointChoices: route.Turn.EndpointChoices, RouteMetadata: route.Turn.Metadata}
+	var state RouteState
+	state.Apply(offer)
+	for _, index := range []int{1, 0, 2} {
+		choice := offer.EndpointChoices[index]
+		state.Apply(model.Message{IsUserMessage: true, EndpointAnswers: model.EndpointAnswers{
+			{SlotID: choice.SlotID, MessageID: offer.IdExternal, Location: choice.Choices[0]},
+		}})
+	}
+	if state.Waypoints[0].Resolved.LocationName != "National Theatre, Lagos" || state.Waypoints[1].Resolved.LocationName != "Freedom Park, Lagos" {
+		t.Fatalf("approvals changed waypoint order: %+v", state.Waypoints)
+	}
+	areas := []airspace.AvoidArea{{Location: *state.Avoid[0].Resolved}}
+	if err := route.resolveAvoidAreas(t.Context(), areas); err != nil || details.Load() != 1 ||
+		len(areas[0].Geometry) == 0 || !strings.Contains(areas[0].Location.Attribution, "OpenStreetMap") {
+		t.Fatalf("approved geometry was not loaded: %+v, %v", areas, err)
 	}
 }

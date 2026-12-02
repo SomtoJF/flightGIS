@@ -80,7 +80,8 @@ func (e *Endpoint) reply(ctx context.Context, userID uint, chatID uuid.UUID, req
 func assistantMessage(chatID uint, turn chatagent.Turn) model.Message {
 	return model.Message{
 		ChatID: chatID, MessageText: turn.Reply, Suggestions: turn.Suggestions,
-		StartChoices: turn.StartChoices, EndChoices: turn.EndChoices,
-		FlightRoute: turn.FlightRoute, RouteMetadata: turn.Metadata,
+		EndpointChoices: turn.EndpointChoices,
+		FlightRoute:     turn.FlightRoute, RouteMetadata: turn.Metadata,
+		Zones: turn.Zones,
 	}
 }

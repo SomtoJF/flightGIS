@@ -3,48 +3,43 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"math"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/somtoJF/flightGIS/internal/aipi/types"
+	"github.com/somtoJF/flightGIS/internal/airspace"
 	"github.com/somtoJF/flightGIS/internal/model"
 )
 
 const (
 	resolveLocationTool = "ResolveLocation"
 	computeRouteTool    = "ComputeRoute"
-	directPreviewLabel  = "Direct preview · airspace and weather unchecked."
+	coverageTool        = "GetAirspaceCoverage"
+	maxRouteSlots       = 12
+	maxRadius           = 50000
 )
 
-type RouteState struct {
-	Start RouteEndpoint `json:"start"`
-	End   RouteEndpoint `json:"destination"`
-}
-
-type RouteEndpoint struct {
-	Resolved *model.Location       `json:"resolved,omitempty"`
-	Choices  model.LocationChoices `json:"choices,omitempty"`
-	OfferID  uuid.UUID             `json:"-"`
-	query    string
-	bias     string
-}
-
-type RouteTurn struct {
-	StartChoices model.LocationChoices
-	EndChoices   model.LocationChoices
-	FlightRoute  *model.FlightRoute
-	Metadata     *model.RouteMetadata
-}
-
 type RouteTools struct {
-	geo   Geoapify
-	state RouteState
-	Turn  RouteTurn
+	geo     Geoapify
+	planner airspace.Planner
+	state   RouteState
+	Turn    RouteTurn
+	Zones   model.AirspaceZones
 }
 
 func NewRouteTools(geo Geoapify, state RouteState) *RouteTools {
+	state.Waypoints = slices.Clone(state.Waypoints)
+	state.Avoid = slices.Clone(state.Avoid)
 	return &RouteTools{geo: geo, state: state}
+}
+
+func (r *RouteTools) WithPlanner(planner airspace.Planner) *RouteTools {
+	r.planner = planner
+	return r
 }
 
 func RouteDefinitions() []types.ToolDefinition {
@@ -52,21 +47,37 @@ func RouteDefinitions() []types.ToolDefinition {
 		"lng": map[string]any{"type": "number", "minimum": -180, "maximum": 180},
 		"lat": map[string]any{"type": "number", "minimum": -90, "maximum": 90},
 	}, "lng", "lat")
-	location := toolParameters(map[string]any{
-		"query":     map[string]string{"type": "string"},
-		"proximity": point,
-	}, "query")
+	locationFields := func() map[string]any {
+		return map[string]any{"query": map[string]string{"type": "string"}, "proximity": point}
+	}
+	location := toolParameters(locationFields(), "query")
+	avoidFields := locationFields()
+	avoidFields["radiusMeters"] = map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": maxRadius,
+		"description": "Explicit user-provided radius as an alternative to the place boundary."}
+	array := func(item any) map[string]any {
+		return map[string]any{"type": "array", "items": item, "maxItems": maxRouteSlots}
+	}
+	altitude := map[string]any{"type": []string{"number", "null"}, "minimum": 0, "maximum": 60000}
 	return []types.ToolDefinition{
 		{
 			Name:        resolveLocationTool,
-			Description: "Look up named start and/or destination points. Supply both in one call when both need lookup. Supply proximity when you know the relevant area. Always ask for user approval when an endpoint has multiple distinct matches. For no matches, ask for a more specific place name. On lookup failure, identify which endpoint needs retrying and retain the successful result.",
-			Parameters:  toolParameters(map[string]any{"start": location, "destination": location}),
+			Description: "Resolve named route slots. Send changed start, destination, waypoints and avoid places together. Each supplied list replaces that entire group, in user-requested order. An empty list clears it. Omit unchanged groups. Present pending choices for approval.",
+			Parameters: toolParameters(map[string]any{"start": location, "destination": location,
+				"waypoints": array(location), "avoid": array(toolParameters(avoidFields, "query"))}),
 		},
 		{
 			Name:        computeRouteTool,
-			Description: "Compute a direct preview from the exact server-resolved or approved start and end coordinates. Both endpoints must be ready. Report the returned preview label and distance.",
-			Parameters:  toolParameters(map[string]any{"start": point, "end": point}, "start", "end"),
+			Description: "Compute a recreational draft from the server's resolved start, ordered waypoints, destination, and approved avoid areas. Omit unchanged options. Altitude or ceiling is feet AGL. Null altitude or ceiling restores the 400 ft default. Set preview for an explicit direct preview. Report the returned status, coverage and distance.",
+			Parameters: toolParameters(map[string]any{"start": point, "end": point, "altitudeFt": altitude, "ceilingFt": altitude,
+				"extraClearanceMeters": map[string]any{"type": "number", "minimum": 0, "maximum": maxRadius},
+				"profile":              map[string]string{"type": "string"}, "preview": map[string]string{"type": "boolean"}}),
 		},
+		{
+			Name:        coverageTool,
+			Description: "Check airport catalog geographic coverage and freshness at one location without changing the route. Provide either a named place query or exact coordinates.",
+			Parameters:  toolParameters(map[string]any{"location": point, "place": location}),
+		},
+		airspaceZonesDefinition(),
 	}
 }
 
@@ -76,7 +87,14 @@ func (r *RouteTools) Call(ctx context.Context, call types.ToolCall) (string, boo
 	case resolveLocationTool:
 		result = r.resolve(ctx, call.Arguments)
 	case computeRouteTool:
-		result = r.compute(call.Arguments)
+		result = r.compute(ctx, call.Arguments)
+		if route, ok := result.(*model.FlightRoute); ok {
+			result = summarizeRoute(route)
+		}
+	case coverageTool:
+		result = r.coverage(ctx, call.Arguments)
+	case airspaceZonesTool:
+		result = r.getAirspaceZones(ctx, call.Arguments)
 	default:
 		return "", false, nil
 	}
@@ -84,136 +102,279 @@ func (r *RouteTools) Call(ctx context.Context, call types.ToolCall) (string, boo
 	return string(data), true, err
 }
 
+type slotQuery struct {
+	locationQuery
+	RadiusMeters *float64 `json:"radiusMeters"`
+}
+
+type requestedSlot struct {
+	id    string
+	name  EndpointChoiceName
+	query slotQuery
+}
+
 func (r *RouteTools) resolve(ctx context.Context, arguments string) any {
 	var input struct {
-		Start       *locationQuery `json:"start"`
-		Destination *locationQuery `json:"destination"`
+		Start       *slotQuery  `json:"start"`
+		Destination *slotQuery  `json:"destination"`
+		Waypoints   []slotQuery `json:"waypoints"`
+		Avoid       []slotQuery `json:"avoid"`
 	}
-	if json.Unmarshal([]byte(arguments), &input) != nil || (input.Start == nil && input.Destination == nil) {
-		return lookupResult{Error: "Provide a start or destination query."}
+	if json.Unmarshal([]byte(arguments), &input) != nil || (input.Start == nil && input.Destination == nil && input.Waypoints == nil && input.Avoid == nil) {
+		return lookupResult{Error: "Provide at least one named route slot or replacement list."}
 	}
+	if len(input.Waypoints) > maxRouteSlots || len(input.Avoid) > maxRouteSlots {
+		return lookupResult{Error: "Provide at most 12 waypoints and 12 avoid places."}
+	}
+	var slots []requestedSlot
+	if input.Start != nil {
+		slots = append(slots, requestedSlot{"start", EndpointChoiceNameStartChoice, *input.Start})
+	}
+	if input.Destination != nil {
+		slots = append(slots, requestedSlot{"destination", EndpointChoiceNameEndChoice, *input.Destination})
+	}
+	for i, query := range input.Waypoints {
+		slots = append(slots, requestedSlot{fmt.Sprintf("waypoint-%02d", i+1), EndpointChoiceNamePassThrough, query})
+	}
+	for i, query := range input.Avoid {
+		slots = append(slots, requestedSlot{fmt.Sprintf("avoid-%02d", i+1), EndpointChoiceNameAvoid, query})
+	}
+	for i := range slots {
+		query := &slots[i].query
+		query.Query = strings.TrimSpace(query.Query)
+		_, validBias := query.Proximity.coordinates()
+		if query.Query == "" || (query.Proximity != nil && !validBias) ||
+			(query.RadiusMeters != nil && (*query.RadiusMeters <= 0 || *query.RadiusMeters > maxRadius || slots[i].name != EndpointChoiceNameAvoid)) {
+			return lookupResult{Error: "Provide a place name, valid proximity, and any explicit avoid radius between 0 and 50,000 meters."}
+		}
+	}
+
+	if input.Waypoints != nil {
+		r.removeTrailing(r.state.Waypoints, len(input.Waypoints), EndpointChoiceNamePassThrough)
+	}
+	if input.Avoid != nil {
+		r.removeTrailing(r.state.Avoid, len(input.Avoid), EndpointChoiceNameAvoid)
+	}
+	return r.lookupSlots(ctx, slots)
+}
+
+func (r *RouteTools) removeTrailing(group []RouteEndpoint, count int, name EndpointChoiceName) {
+	for i := len(group) - 1; i >= count; i-- {
+		r.saveSlot(model.SlotUpdate{SlotID: group[i].SlotID, Name: name, Removed: true}, nil)
+	}
+}
+
+func (r *RouteTools) lookupSlots(ctx context.Context, slots []requestedSlot) map[string]lookupResult {
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
-	results := make(map[string]lookupResult, 2)
-	var startUpdate, endUpdate *model.EndpointUpdate
-	if r.Turn.Metadata != nil {
-		startUpdate, endUpdate = r.Turn.Metadata.Start, r.Turn.Metadata.End
+	results := make(map[string]lookupResult, len(slots))
+	var needsLookup []requestedSlot
+	var inputs []batchInput
+	for _, slot := range slots {
+		endpoint := r.state.Endpoint(slot.id)
+		if endpoint != nil {
+			sameQuery := strings.EqualFold(slot.query.Query, endpoint.RequestedLabel) &&
+				(slot.query.Proximity == nil || slot.query.bias() == endpoint.bias)
+			issuedThisTurn := slices.ContainsFunc(r.Turn.EndpointChoices, func(offer EndpointChoice) bool { return offer.SlotID == slot.id })
+			if (sameQuery || issuedThisTurn) && (len(endpoint.Choices) > 0 || endpoint.Resolved != nil) {
+				result := lookupResult{Location: endpoint.Resolved, Choices: endpoint.Choices}
+				if sameQuery && !sameNumber(slot.query.RadiusMeters, endpoint.RadiusMeters) {
+					r.recordLookup(slot, result)
+				}
+				results[slot.id] = result
+				continue
+			}
+		}
+		needsLookup = append(needsLookup, slot)
+		inputs = append(inputs, batchInput{slot.id, slot.query.params()})
 	}
-	start := lookupNeeded(input.Start, r.state.Start, startUpdate, results, "start")
-	end := lookupNeeded(input.Destination, r.state.End, endUpdate, results, "destination")
-	switch {
-	case start && end:
-		startResult, endResult := r.geo.resolveBatch(ctx, *input.Start, *input.Destination)
-		r.recordLookup("start", *input.Start, startResult, results)
-		r.recordLookup("destination", *input.Destination, endResult, results)
-	case start:
-		r.recordLookup("start", *input.Start, r.geo.resolveSingle(ctx, *input.Start), results)
-	case end:
-		r.recordLookup("destination", *input.Destination, r.geo.resolveSingle(ctx, *input.Destination), results)
+	var fetched map[string]lookupResult
+	switch len(inputs) {
+	case 0:
+		return results
+	case 1:
+		slot := needsLookup[0]
+		fetched = map[string]lookupResult{slot.id: r.geo.resolveSingle(ctx, slot.query.locationQuery)}
+	default:
+		fetched = r.geo.resolveMany(ctx, inputs)
+	}
+	for _, slot := range needsLookup {
+		result := fetched[slot.id]
+		if slot.name == EndpointChoiceNameAvoid && result.Location != nil {
+			result.Choices = model.LocationChoices{*result.Location}
+			result.Location = nil
+		}
+		r.recordLookup(slot, result)
+		results[slot.id] = result
 	}
 	return results
 }
 
-func lookupNeeded(input *locationQuery, endpoint RouteEndpoint, update *model.EndpointUpdate, results map[string]lookupResult, role string) bool {
-	if input == nil {
-		return false
-	}
-	input.Query = strings.TrimSpace(input.Query)
-	_, validBias := input.Proximity.coordinates()
-	if input.Query == "" || (input.Proximity != nil && !validBias) {
-		results[role] = lookupResult{Error: "Provide a place name and valid optional proximity coordinates."}
-		return false
-	}
-	// A pending choice remains authoritative for repeated queries and throughout its offer turn.
-	sameQuery := strings.EqualFold(input.Query, endpoint.query) && input.bias() == endpoint.bias
-	if (len(endpoint.Choices) > 0 && (update != nil || sameQuery)) || (endpoint.Resolved != nil && sameQuery) {
-		results[role] = lookupResult{Location: endpoint.Resolved, Choices: endpoint.Choices}
-		return false
-	}
-	return true
+func sameNumber(a, b *float64) bool {
+	return a == b || (a != nil && b != nil && *a == *b)
 }
 
-func (r *RouteTools) recordLookup(role string, query locationQuery, result lookupResult, results map[string]lookupResult) {
-	results[role] = result
+func (r *RouteTools) recordLookup(slot requestedSlot, result lookupResult) {
+	r.saveSlot(model.SlotUpdate{SlotID: slot.id, Name: slot.name, RadiusMeters: slot.query.RadiusMeters,
+		EndpointUpdate: model.EndpointUpdate{Resolved: result.Location, Query: slot.query.Query, Bias: slot.query.bias()}}, result.Choices)
+}
+
+func (r *RouteTools) saveSlot(update model.SlotUpdate, choices model.LocationChoices) {
+	metadata := r.metadata()
+	metadata.Updates = slices.DeleteFunc(metadata.Updates, func(item model.SlotUpdate) bool { return item.SlotID == update.SlotID })
+	metadata.Updates = append(metadata.Updates, update)
+	r.Turn.EndpointChoices = slices.DeleteFunc(r.Turn.EndpointChoices, func(item EndpointChoice) bool { return item.SlotID == update.SlotID })
+	if len(choices) > 0 {
+		r.Turn.EndpointChoices = append(r.Turn.EndpointChoices, EndpointChoice{
+			SlotID: update.SlotID, Name: update.Name, RequestedLabel: update.Query, Choices: choices})
+	}
+	r.state.applyUpdate(update, choices, uuid.Nil)
+	r.Turn.FlightRoute = nil
+}
+
+func (r *RouteTools) metadata() *model.RouteMetadata {
 	if r.Turn.Metadata == nil {
 		r.Turn.Metadata = &model.RouteMetadata{}
 	}
-	update := &model.EndpointUpdate{Resolved: result.Location, Query: query.Query, Bias: query.bias()}
-	endpoint := RouteEndpoint{Resolved: result.Location, Choices: result.Choices, query: update.Query, bias: update.Bias}
-	r.Turn.FlightRoute = nil
-	if role == "start" {
-		r.Turn.Metadata.Start = update
-		r.Turn.StartChoices = result.Choices
-		r.state.Start = endpoint
-	} else {
-		r.Turn.Metadata.End = update
-		r.Turn.EndChoices = result.Choices
-		r.state.End = endpoint
-	}
+	return r.Turn.Metadata
 }
 
-func (r *RouteTools) compute(arguments string) any {
+func (r *RouteTools) compute(ctx context.Context, arguments string) any {
 	var input struct {
 		Start *coordinateInput `json:"start"`
 		End   *coordinateInput `json:"end"`
 	}
 	if json.Unmarshal([]byte(arguments), &input) != nil {
-		return lookupResult{Error: "Provide valid start and end coordinates."}
+		return lookupResult{Error: "Provide valid route options."}
 	}
-	start, startOK := input.Start.coordinates()
-	end, endOK := input.End.coordinates()
-	if !startOK || !endOK {
-		return lookupResult{Error: "Provide valid start and end coordinates."}
+	options, err := updateOptions(r.state.Options, arguments)
+	if err != nil {
+		return lookupResult{Error: err.Error()}
 	}
-	if !matchesEndpoint(start, r.state.Start) || !matchesEndpoint(end, r.state.End) {
-		return lookupResult{Error: "Use the exact resolved or approved coordinates for both endpoints. Ask for approval for any pending choices."}
+	if !equalOptions(options, r.state.Options) {
+		r.state.Options = options
+		r.metadata().Options = &options
+		r.Turn.FlightRoute = nil
 	}
-	distance := distanceMeters(start, end)
-	if start == end || distance < 1e-8 {
-		return lookupResult{Error: "Start and destination must be different points."}
+	if input.Start != nil || input.End != nil {
+		if !matchesEndpoint(input.Start, r.state.Start) || !matchesEndpoint(input.End, r.state.End) {
+			return lookupResult{Error: "Use the exact resolved or approved start and destination coordinates."}
+		}
 	}
-	r.Turn.FlightRoute = &model.FlightRoute{
-		Label:          directPreviewLabel,
-		DistanceMeters: distance,
-		Geometry:       model.RouteLine{Type: "LineString", Coordinates: [2][2]float64{{start.Lng, start.Lat}, {end.Lng, end.Lat}}},
+	route, err := r.routeRequest(options)
+	if err != nil {
+		return lookupResult{Error: err.Error()}
 	}
-	return r.Turn.FlightRoute
+	if len(route.Avoid) > 0 {
+		if err := r.resolveAvoidAreas(ctx, route.Avoid); err != nil {
+			return lookupResult{Error: err.Error()}
+		}
+	}
+	result, err := r.planner.Compute(ctx, route)
+	if err != nil {
+		if result == nil {
+			return lookupResult{Error: err.Error()}
+		}
+		slog.WarnContext(ctx, "airspace route checks unavailable", "error", err)
+	}
+	r.Turn.FlightRoute = result
+	return result
 }
 
-func matchesEndpoint(point model.Coordinates, endpoint RouteEndpoint) bool {
-	return len(endpoint.Choices) == 0 && endpoint.Resolved != nil && endpoint.Resolved.Coordinates == point
+func matchesEndpoint(input *coordinateInput, endpoint RouteEndpoint) bool {
+	point, ok := input.coordinates()
+	return ok && endpoint.Resolved != nil && endpoint.Resolved.Coordinates == point
 }
 
-func distanceMeters(start, end model.Coordinates) float64 {
-	const radians = math.Pi / 180
-	const earthRadius = 6371008.8
-	lat, endLat := start.Lat*radians, end.Lat*radians
-	dLat := math.Sin((endLat - lat) / 2)
-	dLng := math.Sin((end.Lng - start.Lng) * radians / 2)
-	a := dLat*dLat + math.Cos(lat)*math.Cos(endLat)*dLng*dLng
-	return 2 * earthRadius * math.Asin(math.Sqrt(min(1, a)))
+func (r *RouteTools) routeRequest(options model.RouteOptions) (airspace.Request, error) {
+	request := airspace.Request{Options: options}
+	endpoints := []RouteEndpoint{r.state.Start}
+	endpoints = append(endpoints, r.state.Waypoints...)
+	endpoints = append(endpoints, r.state.End)
+	for _, endpoint := range endpoints {
+		if endpoint.Resolved == nil {
+			return request, errors.New("Resolve the start, ordered waypoints and destination. Ask for approval for pending choices.")
+		}
+		request.Points = append(request.Points, airspace.RequiredPoint{Name: endpoint.Resolved.LocationName, Coordinates: endpoint.Resolved.Coordinates})
+	}
+	if !slices.ContainsFunc(request.Points, func(p airspace.RequiredPoint) bool {
+		return p.Coordinates != request.Points[0].Coordinates
+	}) {
+		return request, errors.New("Route must include at least two distinct points.")
+	}
+	if options.Preview || (options.Profile != "" && options.Profile != "recreational") {
+		return request, nil
+	}
+	for _, endpoint := range r.state.Avoid {
+		if endpoint.Resolved == nil {
+			return request, errors.New("Resolve and approve each requested avoid place before computing a draft.")
+		}
+		request.Avoid = append(request.Avoid, airspace.AvoidArea{ID: endpoint.SlotID, Location: *endpoint.Resolved, RadiusMeters: endpoint.RadiusMeters})
+	}
+	return request, nil
 }
 
-func (s *RouteState) Apply(message model.Message) {
-	if message.IsUserMessage {
-		applyAnswer(&s.Start, message.StartAnswer)
-		applyAnswer(&s.End, message.EndAnswer)
-		return
+func (r *RouteTools) resolveAvoidAreas(ctx context.Context, areas []airspace.AvoidArea) error {
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	for i := range areas {
+		area := &areas[i]
+		if area.RadiusMeters != nil {
+			continue
+		}
+		geometry, attribution, err := r.geo.placeArea(ctx, area.Location.PlaceID)
+		if err != nil {
+			return err
+		}
+		if len(geometry) == 0 {
+			return &airspace.AvoidError{Name: area.Location.LocationName}
+		}
+		area.Geometry = geometry
+		if attribution != "Geoapify" {
+			area.Location.Attribution = attribution
+		}
 	}
-	if metadata := message.RouteMetadata; metadata != nil {
-		applyUpdate(&s.Start, metadata.Start, message.StartChoices, message.IdExternal)
-		applyUpdate(&s.End, metadata.End, message.EndChoices, message.IdExternal)
-	}
+	return nil
 }
 
-func applyAnswer(endpoint *RouteEndpoint, answer *model.LocationAnswer) {
-	if answer != nil {
-		*endpoint = RouteEndpoint{Resolved: &answer.Location, query: endpoint.query, bias: endpoint.bias}
+func summarizeRoute(route *model.FlightRoute) any {
+	names := make([]string, 0, len(route.KeepOutZones))
+	for _, zone := range route.KeepOutZones {
+		if zone.DirectBlocker {
+			names = append(names, zone.Name)
+		}
 	}
+	return map[string]any{"label": route.Label, "status": route.Status, "detail": route.Detail,
+		"distanceMeters": route.DistanceMeters, "coverage": route.Coverage,
+		"directBlockers": names, "keepOutZoneCount": len(route.KeepOutZones)}
 }
 
-func applyUpdate(endpoint *RouteEndpoint, update *model.EndpointUpdate, choices model.LocationChoices, id uuid.UUID) {
-	if update != nil {
-		*endpoint = RouteEndpoint{Resolved: update.Resolved, Choices: choices, OfferID: id, query: update.Query, bias: update.Bias}
+func (r *RouteTools) coverage(ctx context.Context, arguments string) any {
+	var input struct {
+		Location *coordinateInput `json:"location"`
+		Place    *locationQuery   `json:"place"`
 	}
+	if json.Unmarshal([]byte(arguments), &input) != nil || (input.Place == nil) == (input.Location == nil) {
+		return lookupResult{Error: "Provide one named place or coordinate pair."}
+	}
+	point, ok := input.Location.coordinates()
+	name := ""
+	if input.Place != nil {
+		ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+		defer cancel()
+		result := r.geo.resolveSingle(ctx, *input.Place)
+		if result.Location == nil {
+			return result
+		}
+		point, ok = result.Location.Coordinates, true
+		name = result.Location.LocationName
+	}
+	if !ok {
+		return lookupResult{Error: "Provide valid coordinates."}
+	}
+	coverage, err := r.planner.Coverage(ctx, point)
+	if err != nil {
+		slog.WarnContext(ctx, "airspace coverage unavailable", "error", err)
+	}
+	return map[string]any{"location": name, "coverage": coverage}
 }
