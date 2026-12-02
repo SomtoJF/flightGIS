@@ -1,18 +1,28 @@
 import { useId, useState } from "react";
-import { ChevronDown, ChevronUp, SlidersVertical } from "lucide-react";
+import { ChevronDown, ChevronUp, SlidersVertical, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
+import type { MapItem, RouteMap } from "@/lib/chat-route";
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 22;
+const MAP_ITEMS = [
+  { id: "start", label: "Start pin" },
+  { id: "destination", label: "Destination pin" },
+  { id: "route", label: "Flight route" },
+] as const;
 
 type MapControlsProps = {
   zoom: number;
   onZoomChange: (zoom: number) => void;
+  routeMap: RouteMap;
+  onDeleteItem: (item: MapItem) => void;
 };
 
-export default function MapControls({ zoom, onZoomChange }: MapControlsProps) {
+export default function MapControls({ zoom, onZoomChange, routeMap, onDeleteItem }: MapControlsProps) {
   const [expanded, setExpanded] = useState(true);
   const contentId = useId();
+  const items = MAP_ITEMS.filter(({ id }) => routeMap[id]);
 
   return (
     <section
@@ -71,6 +81,37 @@ export default function MapControls({ zoom, onZoomChange }: MapControlsProps) {
             −
           </button>
         </div>
+        {items.length > 0 && (
+          <ul aria-label="Map items" className="flex w-44 min-w-28 flex-col gap-1 self-start border-l border-neutral-300 pl-2">
+            {items.map(({ id, label }) => {
+              const detail = id === "route"
+                ? routeMap.route?.flightRoute.label
+                : routeMap[id]?.locationName;
+              return (
+                <li key={id} className="flex items-center justify-between gap-1">
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold">{label}</span>
+                    {detail && (
+                      <span title={detail} className="block truncate text-xs text-neutral-600">
+                        {detail}
+                      </span>
+                    )}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="hover:bg-red-100 hover:text-red-700"
+                    aria-label={`Delete ${label.toLowerCase()}`}
+                    onClick={() => onDeleteItem(id)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </div>
     </section>
   );

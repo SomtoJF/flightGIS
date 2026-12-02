@@ -60,11 +60,15 @@ function ChatHeader({
   );
 }
 
-type RouteMapProps = { onRouteMapChange: (route: RouteMap | null) => void };
+type RouteMapProps = {
+  onRouteMapChange: (route: RouteMap | null) => void;
+  onRoutePlay: (route: RouteMap) => void;
+};
 
 function ChatContent({
   user,
   onRouteMapChange,
+  onRoutePlay,
   signOut,
   isSigningOut,
 }: RouteMapProps & {
@@ -88,9 +92,12 @@ function ChatContent({
       params.set("chatId", id);
     }
     const query = params.toString();
-    router.push(`${pathname}${query ? `?${query}` : ""}${window.location.hash}`, {
-      scroll: false,
-    });
+    router.push(
+      `${pathname}${query ? `?${query}` : ""}${window.location.hash}`,
+      {
+        scroll: false,
+      },
+    );
   }
 
   function openCreatedChat(chat: CreatedChat) {
@@ -130,8 +137,11 @@ function ChatContent({
         <ChatThread
           key={chatId}
           chatId={chatId}
-          initialSuggestions={createdChat?.chatId === chatId ? createdChat.suggestions : undefined}
+          initialSuggestions={
+            createdChat?.chatId === chatId ? createdChat.suggestions : undefined
+          }
           onRouteMapChange={onRouteMapChange}
+          onRoutePlay={onRoutePlay}
         />
       ) : (
         <ChatEntry username={user.username} onUpdateChat={openCreatedChat} />
@@ -140,7 +150,7 @@ function ChatContent({
   );
 }
 
-export default function Chat({ onRouteMapChange }: RouteMapProps) {
+export default function Chat({ onRouteMapChange, onRoutePlay }: RouteMapProps) {
   const {
     authed,
     user,
@@ -176,6 +186,7 @@ export default function Chat({ onRouteMapChange }: RouteMapProps) {
           key={user.id}
           user={user}
           onRouteMapChange={onRouteMapChange}
+          onRoutePlay={onRoutePlay}
           signOut={signOut}
           isSigningOut={isSigningOut}
         />
@@ -199,7 +210,9 @@ export default function Chat({ onRouteMapChange }: RouteMapProps) {
   return (
     <div className="@container relative flex min-h-56 min-w-0 flex-col rounded-xl border bg-muted/25">
       {(!authed || !user) && <ChatHeader />}
-      {content}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        {content}
+      </div>
       {authed && signOutError && (
         <p role="alert" className="px-4 pb-3 text-sm text-destructive">
           Could not sign out. Try again.

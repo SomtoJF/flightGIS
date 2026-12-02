@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   InputGroup,
@@ -17,7 +17,10 @@ import { sendOnEnter } from "@/lib/chat-composer";
 
 import {
   replayRoute,
+  routePlayback,
   type AnswerRequest,
+  type LocationChoice,
+  type MapPin,
   type RouteMap,
   type RouteRole,
 } from "@/lib/chat-route";
@@ -30,10 +33,12 @@ export default function ChatThread({
   chatId,
   initialSuggestions,
   onRouteMapChange,
+  onRoutePlay,
 }: {
   chatId: string;
   initialSuggestions?: MessageSuggestions;
   onRouteMapChange: (route: RouteMap | null) => void;
+  onRoutePlay: (route: RouteMap) => void;
 }) {
   const [history, setHistory] = useState<Transcript | null>(null);
   const [draft, setDraft] = useState("");
@@ -65,10 +70,6 @@ export default function ChatThread({
     startAnswer && route.start.offer?.choices[startAnswer.choiceIndex];
   const endPreview =
     endAnswer && route.destination.offer?.choices[endAnswer.choiceIndex];
-  const start = startPreview ?? route.start.location;
-  const destination = endPreview ?? route.destination.location;
-  const focus = (focusedRole === "start" ? startPreview : endPreview)
-    ?.coordinates;
   const socket = useRef<WebSocket | null>(null);
   const pending = useRef<"message" | "approval" | null>(null);
   const messages = useRef<HTMLDivElement>(null);
@@ -136,22 +137,32 @@ export default function ChatThread({
     if (viewport) viewport.scrollTop = viewport.scrollHeight;
   }, [history]);
 
-  const hasOffer = Boolean(route.start.offer || route.destination.offer);
-
   useEffect(() => {
-    onRouteMapChange(
-      start || destination || route.route || hasOffer
-        ? {
-            start,
-            destination,
-            route: route.route,
-            focus,
-          }
-        : null,
-    );
-  }, [start, destination, route.route, focus, hasOffer, onRouteMapChange]);
+    // The first snapshot comes from history. Unmount resets the map separately.
+    if (!history) return;
+    const start = previewPin(startPreview, startAnswer) ?? route.start.location;
+    const destination = previewPin(endPreview, endAnswer) ?? route.destination.location;
+    const focus = (focusedRole === "start" ? startPreview : endPreview)
+      ? focusedRole
+      : start ? "start" : destination ? "destination" : undefined;
+    const startOffer = route.start.offer?.messageId;
+    const endOffer = route.destination.offer?.messageId;
+    onRouteMapChange({
+      start,
+      destination,
+      route: route.route,
+      focus,
+      offerKey: startOffer || endOffer ? `${startOffer ?? ""}:${endOffer ?? ""}` : undefined,
+    });
+  }, [history, startPreview, startAnswer, endPreview, endAnswer, route, focusedRole, onRouteMapChange]);
 
   useEffect(() => () => onRouteMapChange(null), [onRouteMapChange]);
+
+  function playRoute(messageId: string) {
+    if (!history) return;
+    const map = routePlayback(history.messages, messageId);
+    if (map) onRoutePlay(map);
+  }
 
   function reconnect() {
     setStatus("connecting");
@@ -268,6 +279,18 @@ export default function ChatThread({
                       {message.flightRoute.label}
                     </span>
                   )}
+                {message.flightRoute && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="mt-2 rounded-full"
+                    onClick={() => playRoute(message.id)}
+                  >
+                    <Play aria-hidden="true" />
+                    Play route
+                  </Button>
+                )}
                 {renderApproval(message.id)}
               </li>
             ))}
@@ -359,4 +382,11 @@ function currentAnswer(
   messageId: string | undefined,
 ) {
   return answer?.messageId === messageId ? answer : undefined;
+}
+
+function previewPin(
+  location: LocationChoice | undefined,
+  answer: AnswerRequest | undefined,
+): MapPin | undefined {
+  if (location && answer) return { ...location, id: `${answer.messageId}:${answer.choiceIndex}` };
 }

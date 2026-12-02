@@ -1,22 +1,44 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useReducer, useState } from "react";
 import Chat from "@/components/chat";
 import MapControls from "@/components/map-controls";
 import MapView from "@/components/map-view";
-import type { RouteMap } from "@/lib/chat-route";
+import { Button } from "@/components/ui/button";
+import type { Coordinates, RouteMap } from "@/lib/chat-route";
+import { initialMapState, mapReducer } from "@/lib/map-state";
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 
+const INITIAL_ZOOM = 10;
+
 export default function Home() {
-  const [level, setLevel] = useState(10);
-  const [routeMap, setRouteMap] = useState<RouteMap | null>(null);
+  const [zoom, setZoom] = useState(INITIAL_ZOOM);
+  const [zoomRequest, setZoomRequest] = useState<{ level: number }>();
+  const [map, dispatch] = useReducer(mapReducer, initialMapState);
+  const chatMap = map.playback ?? map.live;
+  const visibleMap = chatMap ?? map.manual;
+
+  const syncChatMap = useCallback((map: RouteMap | null) => {
+    dispatch({ type: "syncChat", map });
+  }, []);
+  const playRoute = useCallback((map: RouteMap) => {
+    dispatch({ type: "play", map });
+  }, []);
+  const dropPin = useCallback((coordinates: Coordinates) => {
+    dispatch({ type: "dropPin", coordinates });
+  }, []);
+
+  function changeZoom(level: number) {
+    setZoom(level);
+    setZoomRequest({ level });
+  }
 
   return (
-    <main className="h-dvh overflow-y-auto p-3 sm:p-4">
+    <main className="h-dvh overflow-y-auto overscroll-y-none p-3 sm:p-4">
       <ResizablePanelGroup
         orientation="horizontal"
         className="max-md:grid! max-md:h-auto! max-md:min-h-full max-md:gap-3 sm:max-md:gap-4 md:min-h-[22rem]"
@@ -29,9 +51,32 @@ export default function Home() {
         >
           <section className="relative isolate min-h-[max(22rem,55dvh)] overflow-hidden rounded-xl md:min-h-[22rem]">
             <div className="absolute inset-0">
-              <MapView level={level} onLevelChange={setLevel} routeMap={routeMap} />
+              <MapView
+                initialZoom={INITIAL_ZOOM}
+                zoomRequest={zoomRequest}
+                onZoomChange={setZoom}
+                routeMap={visibleMap}
+                chatMapActive={Boolean(chatMap)}
+                animateRoute={Boolean(map.playback)}
+                onMapClick={dropPin}
+              />
             </div>
-            <MapControls zoom={level} onZoomChange={setLevel} />
+            {(chatMap || map.manual.start || map.manual.destination) && (
+              <Button
+                className="absolute top-4 right-4 z-10 min-h-11 rounded-xl shadow-lg"
+                type="button"
+                variant="outline"
+                onClick={() => dispatch({ type: "clear" })}
+              >
+                Clear map
+              </Button>
+            )}
+            <MapControls
+              zoom={zoom}
+              onZoomChange={changeZoom}
+              routeMap={visibleMap}
+              onDeleteItem={(item) => dispatch({ type: "delete", item })}
+            />
           </section>
         </ResizablePanel>
         <ResizableHandle
@@ -44,8 +89,9 @@ export default function Home() {
           defaultSize="33.33%"
           minSize="22%"
           className="grid min-w-0 md:min-h-0"
+          style={{ overflow: "clip" }}
         >
-          <Chat onRouteMapChange={setRouteMap} />
+          <Chat onRouteMapChange={syncChatMap} onRoutePlay={playRoute} />
         </ResizablePanel>
       </ResizablePanelGroup>
     </main>

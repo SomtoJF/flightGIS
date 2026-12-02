@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import * as mapboxgl from "mapbox-gl/esm";
-import { Button } from "@/components/ui/button";
-import type { FlightRoute, LocationChoice, RouteMap } from "@/lib/chat-route";
+import type { Coordinates, FlightRoute, RouteMap } from "@/lib/chat-route";
 
 const ROUTE_SOURCE = "chat-flight-route";
+const PLAYBACK_DURATION = 1200;
 
 const LAGOS_CENTER: [number, number] = [3.3792, 6.5244];
 
@@ -21,9 +21,13 @@ const PIN_STYLES = {
 type MapPins = Partial<Record<keyof typeof PIN_STYLES, mapboxgl.Marker>>;
 
 type MapViewProps = {
-  level: number;
-  onLevelChange: (level: number) => void;
-  routeMap: RouteMap | null;
+  initialZoom: number;
+  zoomRequest?: { level: number };
+  onZoomChange: (level: number) => void;
+  routeMap: RouteMap;
+  chatMapActive: boolean;
+  animateRoute: boolean;
+  onMapClick: (coordinates: Coordinates) => void;
 };
 
 function createPin(kind: keyof MapPins) {
@@ -50,15 +54,20 @@ function removePins(pins: MapPins) {
   delete pins.destination;
 }
 
-function updatePin(map: mapboxgl.Map, pins: MapPins, role: keyof MapPins, location?: LocationChoice) {
+function updatePin(
+  map: mapboxgl.Map,
+  pins: MapPins,
+  role: keyof MapPins,
+  coordinates?: Coordinates,
+) {
   const existing = pins[role];
-  if (!location) {
+  if (!coordinates) {
     existing?.remove();
     delete pins[role];
     return;
   }
   const pin = existing ?? createPin(role);
-  pin.setLngLat(location.coordinates);
+  pin.setLngLat(coordinates);
   if (!existing) pins[role] = pin.addTo(map);
 }
 
@@ -69,19 +78,24 @@ function previewLine(route: FlightRoute): FlightRoute["geometry"] {
   return { type: "LineString", coordinates: [start, [lng, end[1]]] };
 }
 
-export default function MapView({ level, onLevelChange, routeMap }: MapViewProps) {
+export default function MapView({
+  initialZoom,
+  zoomRequest,
+  onZoomChange,
+  routeMap,
+  chatMapActive,
+  animateRoute,
+  onMapClick,
+}: MapViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<mapboxgl.Map | null>(null);
+  const styleReadyRef = useRef(false);
   const pinsRef = useRef<MapPins>({});
-  const chatPinsRef = useRef<MapPins>({});
-  const chatMapActive = useRef(false);
-  const [hasPins, setHasPins] = useState(false);
-  const initialLevelRef = useRef(level);
-  const onLevelChangeRef = useRef(onLevelChange);
+  const chatMapActiveRef = useRef(chatMapActive);
 
   useEffect(() => {
-    onLevelChangeRef.current = onLevelChange;
-  }, [onLevelChange]);
+    chatMapActiveRef.current = chatMapActive;
+  }, [chatMapActive]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -94,7 +108,7 @@ export default function MapView({ level, onLevelChange, routeMap }: MapViewProps
       container,
       style: "mapbox://styles/mapbox/standard",
       center: LAGOS_CENTER,
-      zoom: initialLevelRef.current,
+      zoom: initialZoom,
     });
     mapRef.current = map;
 
@@ -102,35 +116,22 @@ export default function MapView({ level, onLevelChange, routeMap }: MapViewProps
     resizeObserver.observe(container);
 
     let disposed = false;
-    const syncLevel = () =>
-      onLevelChangeRef.current(Number(map.getZoom().toFixed(1)));
+    const syncLevel = () => onZoomChange(Number(map.getZoom().toFixed(1)));
     const pins = pinsRef.current;
-    const chatPins = chatPinsRef.current;
-    const dropPin = ({ lngLat }: mapboxgl.MapMouseEvent) => {
-      if (chatMapActive.current) return;
-      const kind = pins.start ? "destination" : "start";
-      const pin = pins[kind];
-
-      if (pin) {
-        pin.setLngLat(lngLat);
-      } else {
-        pins[kind] = createPin(kind).setLngLat(lngLat).addTo(map);
-      }
-
-      if (kind === "start") setHasPins(true);
-      console.log(PIN_STYLES[kind].label, {
-        latitude: lngLat.lat,
-        longitude: lngLat.lng,
-      });
-    };
+    const dropPin = ({ lngLat: { lng, lat } }: mapboxgl.MapMouseEvent) =>
+      onMapClick({ lng, lat });
 
     map.on("zoom", syncLevel);
     map.on("click", dropPin);
+    map.once("style.load", () => {
+      styleReadyRef.current = true;
+    });
 
     if ("geolocation" in navigator) {
       navigator.geolocation.getCurrentPosition(
         ({ coords }) => {
-          if (!disposed && !chatMapActive.current) map.setCenter([coords.longitude, coords.latitude]);
+          if (!disposed && !chatMapActiveRef.current)
+            map.setCenter([coords.longitude, coords.latitude]);
         },
         () => {
           // Keep the map centered on Lagos when location is unavailable.
@@ -144,99 +145,127 @@ export default function MapView({ level, onLevelChange, routeMap }: MapViewProps
       map.off("zoom", syncLevel);
       map.off("click", dropPin);
       removePins(pins);
-      removePins(chatPins);
       map.remove();
       mapRef.current = null;
+      styleReadyRef.current = false;
     };
-  }, []);
+  }, [initialZoom, onMapClick, onZoomChange]);
 
   useEffect(() => {
+    if (zoomRequest) mapRef.current?.setZoom(zoomRequest.level);
+  }, [zoomRequest]);
+
+  const start = routeMap.start?.coordinates;
+  const destination = routeMap.destination?.coordinates;
+  useEffect(() => {
     const map = mapRef.current;
-    if (map && Math.abs(map.getZoom() - level) > 0.05) map.setZoom(level);
-  }, [level]);
+    if (!map) return;
+    updatePin(map, pinsRef.current, "start", start);
+    updatePin(map, pinsRef.current, "destination", destination);
+  }, [start, destination]);
+
+  const route = routeMap.route;
+  const focus =
+    !route && routeMap.focus
+      ? routeMap[routeMap.focus]?.coordinates
+      : undefined;
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    chatMapActive.current = routeMap !== null;
-    for (const pin of Object.values(pinsRef.current)) {
-      pin.getElement().hidden = chatMapActive.current;
+    if (!route) {
+      if (map.getLayer(ROUTE_SOURCE)) map.removeLayer(ROUTE_SOURCE);
+      if (map.getSource(ROUTE_SOURCE)) map.removeSource(ROUTE_SOURCE);
+      return;
     }
-    updatePin(map, chatPinsRef.current, "start", routeMap?.start);
-    updatePin(map, chatPinsRef.current, "destination", routeMap?.destination);
-  }, [routeMap]);
-
-  const route = routeMap?.route;
-  const focus = routeMap?.focus ?? routeMap?.start?.coordinates ?? routeMap?.destination?.coordinates;
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    function syncRoute() {
-      if (!map) return;
-      const line = route ? previewLine(route) : null;
-      const data = line
-        ? { type: "Feature" as const, geometry: line, properties: {} }
-        : { type: "FeatureCollection" as const, features: [] };
-      const source = map.getSource<mapboxgl.GeoJSONSource>(ROUTE_SOURCE);
-      if (source) {
-        source.setData(data);
-      } else if (line) {
-        map.addSource(ROUTE_SOURCE, { type: "geojson", data });
-        map.addLayer({
-          id: ROUTE_SOURCE,
-          source: ROUTE_SOURCE,
-          type: "line",
-          slot: "top",
-          layout: { "line-cap": "round" },
-          paint: { "line-color": "#2563eb", "line-width": 5 },
-        });
-      }
-    }
-    function installWhenIdle() {
-      if (!map?.getSource(ROUTE_SOURCE)) syncRoute();
-    }
-    map.on("style.load", syncRoute);
-    if (map.getSource(ROUTE_SOURCE) || map.isStyleLoaded()) {
-      syncRoute();
-    } else if (route) {
-      // A loaded style can still report false while its initial sources load.
-      map.once("idle", installWhenIdle);
-    }
-    return () => {
-      map.off("style.load", syncRoute);
-      map.off("idle", installWhenIdle);
-    };
-  }, [route]);
+    return renderRoute(
+      map,
+      route.flightRoute,
+      animateRoute,
+      styleReadyRef.current,
+    );
+  }, [route, animateRoute]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || (!route && !focus)) return;
     if (route) {
-      map.fitBounds(previewLine(route).coordinates, { padding: 58, maxZoom: 15 });
+      map.fitBounds(previewLine(route.flightRoute).coordinates, {
+        padding: 58,
+        maxZoom: 15,
+      });
     } else if (focus) {
       map.flyTo({ center: focus, zoom: Math.max(map.getZoom(), 13) });
     }
+    return () => {
+      if (mapRef.current === map) map.stop();
+    };
   }, [route, focus]);
 
-  function clearPins() {
-    removePins(pinsRef.current);
-    setHasPins(false);
+  return <div ref={containerRef} className="size-full" aria-label="Map" />;
+}
+
+function renderRoute(
+  map: mapboxgl.Map,
+  route: FlightRoute,
+  animate: boolean,
+  styleReady: boolean,
+) {
+  const data = {
+    type: "Feature" as const,
+    geometry: previewLine(route),
+    properties: {},
+  };
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let frame = 0;
+  let progress = animate && !reduceMotion.matches ? 0 : 1;
+  let startedAt: number | undefined;
+
+  function trimOffset(): [number, number] {
+    return progress < 1 ? [progress, 1] : [0, 0];
   }
 
-  return (
-    <>
-      <div ref={containerRef} className="size-full" aria-label="Map" />
-      {hasPins && !routeMap && (
-        <Button
-          className="absolute top-4 right-4 z-10 min-h-11 rounded-xl shadow-lg"
-          type="button"
-          variant="outline"
-          onClick={clearPins}
-        >
-          Clear pins
-        </Button>
-      )}
-    </>
-  );
+  function drawFrame(now: number) {
+    if (!map.getLayer(ROUTE_SOURCE)) return;
+    startedAt ??= now;
+    progress = reduceMotion.matches
+      ? 1
+      : Math.min((now - startedAt) / PLAYBACK_DURATION, 1);
+    map.setPaintProperty(ROUTE_SOURCE, "line-trim-offset", trimOffset());
+    if (progress < 1) frame = requestAnimationFrame(drawFrame);
+  }
+
+  function syncRoute() {
+    const source = map.getSource<mapboxgl.GeoJSONSource>(ROUTE_SOURCE);
+    if (source) {
+      source.setData(data);
+    } else {
+      map.addSource(ROUTE_SOURCE, { type: "geojson", data, lineMetrics: true });
+    }
+    if (map.getLayer(ROUTE_SOURCE)) {
+      map.setPaintProperty(ROUTE_SOURCE, "line-trim-offset", trimOffset());
+    } else {
+      map.addLayer({
+        id: ROUTE_SOURCE,
+        source: ROUTE_SOURCE,
+        type: "line",
+        slot: "top",
+        layout: { "line-cap": "round" },
+        paint: {
+          "line-color": "#2563eb",
+          "line-width": 5,
+          "line-trim-offset": trimOffset(),
+        },
+      });
+    }
+    cancelAnimationFrame(frame);
+    if (progress < 1) frame = requestAnimationFrame(drawFrame);
+  }
+
+  map.on("style.load", syncRoute);
+  if (styleReady) syncRoute();
+  return () => {
+    cancelAnimationFrame(frame);
+    map.off("style.load", syncRoute);
+  };
 }
