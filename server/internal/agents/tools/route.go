@@ -61,13 +61,13 @@ func RouteDefinitions() []types.ToolDefinition {
 	return []types.ToolDefinition{
 		{
 			Name:        resolveLocationTool,
-			Description: "Resolve named route slots. Send changed start, destination, waypoints and avoid places together. Each supplied list replaces that entire group, in user-requested order. An empty list clears it. Omit unchanged groups. Present pending choices for approval.",
+			Description: "Resolve changed route locations together. Include waypoints and avoid areas only when requested and changed. Each supplied list replaces its group in user-requested order. An empty list clears the group. Use single matches immediately and present pending choices for approval together.",
 			Parameters: toolParameters(map[string]any{"start": location, "destination": location,
 				"waypoints": array(location), "avoid": array(toolParameters(avoidFields, "query"))}),
 		},
 		{
 			Name:        computeRouteTool,
-			Description: "Compute a recreational draft from the server's resolved start, ordered waypoints, destination, and approved avoid areas. Omit unchanged options. Altitude or ceiling is feet AGL. Null altitude or ceiling restores the 400 ft default. Set preview for an explicit direct preview. Report the returned status, coverage and distance.",
+			Description: "Compute a recreational draft using the airspace catalog, resolved start and destination, and any user-requested waypoints or avoid areas. Omit unchanged options. Altitude or ceiling is feet AGL. Null altitude or ceiling restores the 400 ft default. Set preview for an explicit direct preview. Report the returned status, coverage and distance.",
 			Parameters: toolParameters(map[string]any{"start": point, "end": point, "altitudeFt": altitude, "ceilingFt": altitude,
 				"extraClearanceMeters": map[string]any{"type": "number", "minimum": 0, "maximum": maxRadius},
 				"profile":              map[string]string{"type": "string"}, "preview": map[string]string{"type": "boolean"}}),
@@ -200,10 +200,6 @@ func (r *RouteTools) lookupSlots(ctx context.Context, slots []requestedSlot) map
 	}
 	for _, slot := range needsLookup {
 		result := fetched[slot.id]
-		if slot.name == EndpointChoiceNameAvoid && result.Location != nil {
-			result.Choices = model.LocationChoices{*result.Location}
-			result.Location = nil
-		}
 		r.recordLookup(slot, result)
 		results[slot.id] = result
 	}
@@ -293,7 +289,7 @@ func (r *RouteTools) routeRequest(options model.RouteOptions) (airspace.Request,
 	endpoints = append(endpoints, r.state.End)
 	for _, endpoint := range endpoints {
 		if endpoint.Resolved == nil {
-			return request, errors.New("Resolve the start, ordered waypoints and destination. Ask for approval for pending choices.")
+			return request, errors.New("Resolve the start, any requested waypoints and the destination. Ask the user to approve pending choices together.")
 		}
 		request.Points = append(request.Points, airspace.RequiredPoint{Name: endpoint.Resolved.LocationName, Coordinates: endpoint.Resolved.Coordinates})
 	}
@@ -307,7 +303,10 @@ func (r *RouteTools) routeRequest(options model.RouteOptions) (airspace.Request,
 	}
 	for _, endpoint := range r.state.Avoid {
 		if endpoint.Resolved == nil {
-			return request, errors.New("Resolve and approve each requested avoid place before computing a draft.")
+			if len(endpoint.Choices) > 0 {
+				return request, fmt.Errorf("The requested avoid area %q has pending choices. Ask the user to approve pending choices together.", endpoint.RequestedLabel)
+			}
+			return request, fmt.Errorf("Resolve the requested avoid area %q before computing a draft.", endpoint.RequestedLabel)
 		}
 		request.Avoid = append(request.Avoid, airspace.AvoidArea{ID: endpoint.SlotID, Location: *endpoint.Resolved, RadiusMeters: endpoint.RadiusMeters})
 	}

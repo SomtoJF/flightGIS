@@ -200,7 +200,7 @@ func TestComputeRouteRequiresApproval(t *testing.T) {
 }
 
 func TestOrderedSlotsAndExactAvoidBoundary(t *testing.T) {
-	const approvedID = "exact-park-id"
+	const parkID = "exact-park-id"
 	const square = `{"type":"Polygon","coordinates":[[[3.3,6.4],[3.5,6.4],[3.5,6.6],[3.3,6.6],[3.3,6.4]]]}`
 	const parkChoice = `{"properties":{"lon":3.4,"lat":6.45,"formatted":"Selected park","place_id":"exact-park-id"}}`
 	var details atomic.Int32
@@ -219,7 +219,7 @@ func TestOrderedSlotsAndExactAvoidBoundary(t *testing.T) {
 			fmt.Fprintf(w, `{"results":[{"id":"waypoint-02","result":%s},{"id":"avoid-01","result":%s},{"id":"waypoint-01","result":%s}]}`,
 				collection(secondMatch, firstMatch), collection(parkChoice), collection(firstMatch, secondMatch))
 		case "/v2/place-details":
-			if r.URL.Query().Get("id") != approvedID || r.URL.Query().Get("features") != "details" {
+			if r.URL.Query().Get("id") != parkID || r.URL.Query().Get("features") != "details" {
 				t.Errorf("unexpected place details lookup: %s", r.URL)
 			}
 			details.Add(1)
@@ -231,15 +231,16 @@ func TestOrderedSlotsAndExactAvoidBoundary(t *testing.T) {
 		}
 	})
 	route := NewRouteTools(geo, RouteState{})
-	route.resolve(t.Context(), `{"waypoints":[{"query":"First"},{"query":"Second"}],"avoid":[{"query":"Park"}]}`)
-	if len(route.Turn.EndpointChoices) != 3 || route.Turn.EndpointChoices[2].Choices[0].PlaceID != approvedID || details.Load() != 0 {
-		t.Fatalf("unexpected offers: %+v", route.Turn.EndpointChoices)
+	results := route.resolve(t.Context(), `{"waypoints":[{"query":"First"},{"query":"Second"}],"avoid":[{"query":"Park"}]}`).(map[string]lookupResult)
+	avoid := results["avoid-01"]
+	if len(route.Turn.EndpointChoices) != 2 || avoid.Location == nil || avoid.Location.PlaceID != parkID || len(avoid.Choices) != 0 || details.Load() != 0 {
+		t.Fatalf("unexpected avoid lookup or offers: %+v, %+v", avoid, route.Turn.EndpointChoices)
 	}
 
 	offer := model.Message{IdExternal: uuid.New(), EndpointChoices: route.Turn.EndpointChoices, RouteMetadata: route.Turn.Metadata}
 	var state RouteState
 	state.Apply(offer)
-	for _, index := range []int{1, 0, 2} {
+	for _, index := range []int{1, 0} {
 		choice := offer.EndpointChoices[index]
 		state.Apply(model.Message{IsUserMessage: true, EndpointAnswers: model.EndpointAnswers{
 			{SlotID: choice.SlotID, MessageID: offer.IdExternal, Location: choice.Choices[0]},
@@ -248,9 +249,66 @@ func TestOrderedSlotsAndExactAvoidBoundary(t *testing.T) {
 	if state.Waypoints[0].Resolved.LocationName != "National Theatre, Lagos" || state.Waypoints[1].Resolved.LocationName != "Freedom Park, Lagos" {
 		t.Fatalf("approvals changed waypoint order: %+v", state.Waypoints)
 	}
+	if len(state.Avoid) != 1 || state.Avoid[0].Resolved == nil || state.Avoid[0].Resolved.PlaceID != parkID {
+		t.Fatalf("single avoid match lost in replay: %+v", state.Avoid)
+	}
 	areas := []airspace.AvoidArea{{Location: *state.Avoid[0].Resolved}}
 	if err := route.resolveAvoidAreas(t.Context(), areas); err != nil || details.Load() != 1 ||
 		len(areas[0].Geometry) == 0 || !strings.Contains(areas[0].Location.Attribution, "OpenStreetMap") {
-		t.Fatalf("approved geometry was not loaded: %+v, %v", areas, err)
+		t.Fatalf("resolved geometry was not loaded: %+v, %v", areas, err)
+	}
+}
+
+func TestComputeRouteWithOptionalAvoidAreas(t *testing.T) {
+	const park = `{"properties":{"lon":3.4,"lat":6.45,"formatted":"Selected park","place_id":"park"}}`
+	for _, tc := range []struct {
+		name, args, geocode, lookupError, routeError, status string
+		offers, details                                      int
+	}{
+		{name: "catalog only", status: "preview"},
+		{name: "single match with radius", args: `{"avoid":[{"query":"Park","radiusMeters":250}]}`, geocode: collection(park), status: "unavailable"},
+		{name: "ambiguous", args: `{"avoid":[{"query":"Park"}]}`, geocode: collection(park, firstMatch), offers: 1, routeError: "pending choices"},
+		{name: "no matches", args: `{"avoid":[{"query":"Park"}]}`, geocode: collection(), lookupError: "more specific place name", routeError: "Resolve the requested avoid area"},
+		{name: "no boundary", args: `{"avoid":[{"query":"Park"}]}`, geocode: collection(park), details: 1, routeError: "Choose another place or specify an explicit radius"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var geocodes, details atomic.Int32
+			geo := testGeoapify(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case geocodePath:
+					geocodes.Add(1)
+					fmt.Fprint(w, tc.geocode)
+				case "/v2/place-details":
+					details.Add(1)
+					fmt.Fprint(w, collection())
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+				}
+			})
+			start := model.Location{Coordinates: model.Coordinates{Lng: 3.38, Lat: 6.52}}
+			end := model.Location{Coordinates: model.Coordinates{Lng: 3.42, Lat: 6.45}}
+			route := NewRouteTools(geo, RouteState{Start: RouteEndpoint{Resolved: &start}, End: RouteEndpoint{Resolved: &end}})
+			if tc.args != "" {
+				result := route.resolve(t.Context(), tc.args).(map[string]lookupResult)["avoid-01"]
+				if !strings.Contains(result.Error, tc.lookupError) || (tc.lookupError == "" && result.Error != "") {
+					t.Fatalf("unexpected lookup result: %+v", result)
+				}
+			}
+			result := route.compute(t.Context(), `{}`)
+			if tc.routeError != "" {
+				if failure, ok := result.(lookupResult); !ok || !strings.Contains(failure.Error, tc.routeError) || route.Turn.FlightRoute != nil {
+					t.Fatalf("unexpected route result: %+v", result)
+				}
+			} else if flight, ok := result.(*model.FlightRoute); !ok || flight.Status != tc.status {
+				t.Fatalf("unexpected route result: %+v", result)
+			}
+			wantGeocodes := int32(0)
+			if tc.args != "" {
+				wantGeocodes = 1
+			}
+			if len(route.Turn.EndpointChoices) != tc.offers || geocodes.Load() != wantGeocodes || details.Load() != int32(tc.details) {
+				t.Fatalf("unexpected offers or provider calls: %+v, %d geocodes, %d details", route.Turn.EndpointChoices, geocodes.Load(), details.Load())
+			}
+		})
 	}
 }

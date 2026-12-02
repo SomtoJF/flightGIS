@@ -19,11 +19,8 @@ import {
   replayRoute,
   routePlayback,
   routeMapFromState,
-  selectedAnswer,
-  slotLabel,
   type AirspaceZone,
   type AnswerRequest,
-  type LocationOffer,
   type RouteMap,
 } from "@/lib/chat-route";
 import ChatMarkdown from "./chat-markdown";
@@ -62,6 +59,9 @@ export default function ChatThread({
     ? liveSuggestions?.prompts
     : undefined;
   const route = useMemo(() => replayRoute(history?.messages ?? []), [history]);
+  const offers = Array.from(route.slots.values()).flatMap(({ offer }) =>
+    offer ? [offer] : [],
+  );
   const socket = useRef<WebSocket | null>(null);
   const pending = useRef<"message" | "approval" | null>(null);
   const messages = useRef<HTMLDivElement>(null);
@@ -177,36 +177,9 @@ export default function ChatThread({
     sendMessage(draft.trim());
   }
 
-  function approve(event: FormEvent<HTMLFormElement>, offer: LocationOffer) {
-    event.preventDefault();
-    const answer = selectedAnswer(offer, selections);
-    const location = answer && offer.choices[answer.choiceIndex];
-    if (location) {
-      sendMessage(
-        `Approved ${slotLabel(offer.name, offer.slotId).toLowerCase()} — ${location.locationName}`,
-        [answer],
-      );
-    }
-  }
-
   function select(answer: AnswerRequest) {
     setFocusedSlot(answer.slotId);
     setSelections((current) => ({ ...current, [answer.slotId]: answer }));
-  }
-
-  function renderApproval(messageId: string) {
-    return Array.from(route.slots.values(), ({ offer }) =>
-      offer?.messageId === messageId && (
-        <LocationApproval
-          key={offer.slotId}
-          offer={offer}
-          selected={selectedAnswer(offer, selections)}
-          disabled={isSending || status !== "ready"}
-          onSelect={select}
-          onSubmit={(event) => approve(event, offer)}
-        />
-      ),
-    );
   }
 
   return (
@@ -288,10 +261,18 @@ export default function ChatThread({
                     Show zones
                   </Button>
                 )}
-                {renderApproval(message.id)}
               </li>
             ))}
           </ol>
+        )}
+        {offers.length > 0 && (
+          <LocationApproval
+            offers={offers}
+            selections={selections}
+            disabled={isSending || status !== "ready"}
+            onSelect={select}
+            onApprove={(answers) => sendMessage("Approved the selected locations.", answers)}
+          />
         )}
       </div>
       {status === "connecting" && (
