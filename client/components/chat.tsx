@@ -1,4 +1,4 @@
-import { Suspense, type ReactNode } from "react";
+import { Suspense, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { LogOut, SquarePen } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/tooltip";
 import { useAuth } from "@/hooks/use-auth";
 import type { User } from "@/lib/auth";
-import { chatHistoryKey } from "@/lib/chat";
+import { chatHistoryKey, type CreatedChat } from "@/lib/chat";
 import type { RouteMap } from "@/lib/chat-route";
 import ChatAuth from "./chat-auth";
 import ChatEntry from "./chat-entry";
@@ -77,6 +77,7 @@ function ChatContent({
   const pathname = usePathname();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const [createdChat, setCreatedChat] = useState<CreatedChat>();
 
   function handleUpdateChat(id: string | null) {
     if (id === chatId) return;
@@ -92,9 +93,10 @@ function ChatContent({
     });
   }
 
-  function openCreatedChat(id: string) {
+  function openCreatedChat(chat: CreatedChat) {
+    setCreatedChat(chat);
     void queryClient.invalidateQueries({ queryKey: chatHistoryKey(user.id) });
-    handleUpdateChat(id);
+    handleUpdateChat(chat.chatId);
   }
 
   return (
@@ -125,7 +127,12 @@ function ChatContent({
         />
       </ChatHeader>
       {chatId ? (
-        <ChatThread key={chatId} chatId={chatId} onRouteMapChange={onRouteMapChange} />
+        <ChatThread
+          key={chatId}
+          chatId={chatId}
+          initialSuggestions={createdChat?.chatId === chatId ? createdChat.suggestions : undefined}
+          onRouteMapChange={onRouteMapChange}
+        />
       ) : (
         <ChatEntry username={user.username} onUpdateChat={openCreatedChat} />
       )}

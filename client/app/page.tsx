@@ -19,7 +19,7 @@ export default function Home() {
     <main className="h-dvh overflow-y-auto p-3 sm:p-4">
       <ResizablePanelGroup
         orientation="horizontal"
-        className="h-auto! min-h-full max-md:grid! max-md:gap-3 sm:max-md:gap-4"
+        className="max-md:grid! max-md:h-auto! max-md:min-h-full max-md:gap-3 sm:max-md:gap-4 md:min-h-[22rem]"
       >
         <ResizablePanel
           id="map-panel"
@@ -43,7 +43,7 @@ export default function Home() {
           id="chat-panel"
           defaultSize="33.33%"
           minSize="22%"
-          className="grid min-w-0"
+          className="grid min-w-0 md:min-h-0"
         >
           <Chat onRouteMapChange={setRouteMap} />
         </ResizablePanel>

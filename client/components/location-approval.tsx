@@ -22,15 +22,15 @@ export default function LocationApproval({
   if (!start && !destination) return null;
 
   const groups = [
-    { role: "start", label: "Start", offer: start },
-    { role: "destination", label: "Destination", offer: destination },
+    { role: "start", label: "Start Point", offer: start },
+    { role: "destination", label: "Destination Point", offer: destination },
   ] as const;
 
   return (
     <form
       onSubmit={onSubmit}
       aria-label="Location approval"
-      className="grid gap-3 rounded-xl border bg-background p-3"
+      className="mt-2 grid gap-3 rounded-xl border bg-background p-3"
     >
       {groups.map(
         ({ role, label, offer }) =>
@@ -58,7 +58,7 @@ export default function LocationApproval({
                     <span className="wrap-anywhere">
                       {choice.locationName}
                       <small className="block text-xs text-muted-foreground">
-                        {choice.attribution}
+                        {`(${choice.coordinates.lng}, ${choice.coordinates.lat})`}
                       </small>
                     </span>
                   </label>

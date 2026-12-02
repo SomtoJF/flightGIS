@@ -54,6 +54,16 @@ type messageRequest struct {
 	EndAnswer   *answerRequest `json:"endAnswer"`
 }
 
+type chatCreation struct {
+	ChatID      uuid.UUID           `json:"chatId"`
+	Suggestions *messageSuggestions `json:"suggestions,omitempty"`
+}
+
+type messageSuggestions struct {
+	MessageID uuid.UUID `json:"messageId"`
+	Prompts   []string  `json:"prompts"`
+}
+
 func (r messageRequest) text() (string, bool) {
 	text := strings.TrimSpace(r.MessageText)
 	return text, text != "" && len(text) <= messageByteLimit
@@ -82,7 +92,7 @@ func (e *Endpoint) create(c *gin.Context) {
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), turnTimeout)
 	defer cancel()
-	chatID, err := e.startChat(ctx, auth.CurrentUser(c).ID, message)
+	created, err := e.startChat(ctx, auth.CurrentUser(c).ID, message)
 	if err != nil {
 		slog.ErrorContext(ctx, "create chat", "error", err)
 		status := http.StatusInternalServerError
@@ -94,7 +104,7 @@ func (e *Endpoint) create(c *gin.Context) {
 		c.JSON(status, gin.H{"error": "Could not start the chat. Try again."})
 		return
 	}
-	c.JSON(http.StatusCreated, gin.H{"chatId": chatID})
+	c.JSON(http.StatusCreated, created)
 }
 
 func findChat(db *gorm.DB, userID uint, chatID uuid.UUID) (model.Chat, error) {

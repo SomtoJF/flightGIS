@@ -21,6 +21,16 @@ export type Transcript = {
   messages: ChatMessage[];
 };
 
+export type MessageSuggestions = {
+  messageId: string;
+  prompts: string[];
+};
+
+export type CreatedChat = {
+  chatId: string;
+  suggestions?: MessageSuggestions;
+};
+
 export type ChatSummary = {
   externalId: string;
   title: string;
@@ -41,7 +51,7 @@ export type ChatEvent =
   | { type: "user_message" | "assistant_message"; message: ChatMessage }
   | { type: "error"; error: string };
 
-export async function createChat(messageText: string, signal: AbortSignal) {
+export async function createChat(messageText: string, signal: AbortSignal): Promise<CreatedChat> {
   const response = await fetch(`${apiUrl}/chats`, {
     method: "POST",
     credentials: "include",
@@ -53,8 +63,7 @@ export async function createChat(messageText: string, signal: AbortSignal) {
     const body = await response.json().catch(() => null);
     throw new Error(body?.error || "Could not start the chat. Try again.");
   }
-  const { chatId } = await response.json() as { chatId: string };
-  return chatId;
+  return response.json();
 }
 
 export async function listChats(signal: AbortSignal): Promise<ChatList> {

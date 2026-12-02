@@ -3,7 +3,7 @@ import { ArrowUp } from "lucide-react";
 import { Fraunces } from "next/font/google";
 import { Button } from "@/components/ui/button";
 import { Button as MovingBorder } from "@/components/ui/moving-border";
-import { createChat } from "@/lib/chat";
+import { createChat, type CreatedChat } from "@/lib/chat";
 import { sendOnEnter } from "@/lib/chat-composer";
 import {
   InputGroup,
@@ -31,7 +31,7 @@ const suggestions = [
 
 export default function ChatEntry({ username, onUpdateChat }: {
   username: string;
-  onUpdateChat: (chatId: string) => void;
+  onUpdateChat: (chat: CreatedChat) => void;
 }) {
   const [draft, setDraft] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -51,8 +51,8 @@ export default function ChatEntry({ username, onUpdateChat }: {
     setIsSubmitting(true);
     setError("");
     try {
-      const chatId = await createChat(message, controller.signal);
-      if (!controller.signal.aborted) onUpdateChat(chatId);
+      const chat = await createChat(message, controller.signal);
+      if (!controller.signal.aborted) onUpdateChat(chat);
     } catch (cause) {
       if (controller.signal.aborted) return;
       setError(cause instanceof Error ? cause.message : "Could not start the chat. Try again.");

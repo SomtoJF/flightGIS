@@ -18,7 +18,7 @@ type Message struct {
 	IsUserMessage bool      `gorm:"not null" json:"isUserMessage"`
 	// The idx_messages_text_search index covers to_tsvector('english', message_text).
 	MessageText   string          `gorm:"not null" json:"messageText"`
-	Suggestions   []string        `gorm:"type:jsonb;serializer:json" json:"suggestions,omitempty"`
+	Suggestions   []string        `gorm:"-" json:"suggestions,omitempty"`
 	StartChoices  LocationChoices `gorm:"type:jsonb" json:"startChoices"`
 	EndChoices    LocationChoices `gorm:"type:jsonb" json:"endChoices"`
 	StartAnswer   *LocationAnswer `gorm:"type:jsonb" json:"startAnswer"`

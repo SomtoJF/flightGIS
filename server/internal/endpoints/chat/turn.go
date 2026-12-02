@@ -16,8 +16,9 @@ import (
 
 var errAgent = errors.New("chat agent failed")
 
-func (e *Endpoint) startChat(ctx context.Context, userID uint, prompt string) (uuid.UUID, error) {
+func (e *Endpoint) startChat(ctx context.Context, userID uint, prompt string) (chatCreation, error) {
 	chat := model.Chat{UserID: userID}
+	var assistant model.Message
 	err := e.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&chat).Error; err != nil {
 			return err
@@ -32,10 +33,17 @@ func (e *Endpoint) startChat(ctx context.Context, userID uint, prompt string) (u
 		if err := tx.Model(&chat).Update("title", turn.Title).Error; err != nil {
 			return err
 		}
-		assistant := assistantMessage(chat.ID, turn)
+		assistant = assistantMessage(chat.ID, turn)
 		return tx.Create(&assistant).Error
 	})
-	return chat.IdExternal, err
+	if err != nil {
+		return chatCreation{}, err
+	}
+	created := chatCreation{ChatID: chat.IdExternal}
+	if len(assistant.Suggestions) > 0 {
+		created.Suggestions = &messageSuggestions{MessageID: assistant.IdExternal, Prompts: assistant.Suggestions}
+	}
+	return created, nil
 }
 
 func (e *Endpoint) reply(ctx context.Context, userID uint, chatID uuid.UUID, request messageRequest) ([]model.Message, error) {
@@ -70,13 +78,9 @@ func (e *Endpoint) reply(ctx context.Context, userID uint, chatID uuid.UUID, req
 }
 
 func assistantMessage(chatID uint, turn chatagent.Turn) model.Message {
-	message := model.Message{
-		ChatID: chatID, MessageText: turn.Reply,
+	return model.Message{
+		ChatID: chatID, MessageText: turn.Reply, Suggestions: turn.Suggestions,
 		StartChoices: turn.StartChoices, EndChoices: turn.EndChoices,
 		FlightRoute: turn.FlightRoute, RouteMetadata: turn.Metadata,
 	}
-	if len(turn.Suggestions) > 0 {
-		message.Suggestions = turn.Suggestions
-	}
-	return message
 }

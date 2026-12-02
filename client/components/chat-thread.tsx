@@ -7,7 +7,12 @@ import {
   InputGroupButton,
   InputGroupTextarea,
 } from "@/components/ui/input-group";
-import { openChatSocket, type ChatEvent, type Transcript } from "@/lib/chat";
+import {
+  openChatSocket,
+  type ChatEvent,
+  type MessageSuggestions,
+  type Transcript,
+} from "@/lib/chat";
 import { sendOnEnter } from "@/lib/chat-composer";
 
 import {
@@ -23,9 +28,11 @@ type Selections = Partial<Record<RouteRole, AnswerRequest>>;
 
 export default function ChatThread({
   chatId,
+  initialSuggestions,
   onRouteMapChange,
 }: {
   chatId: string;
+  initialSuggestions?: MessageSuggestions;
   onRouteMapChange: (route: RouteMap | null) => void;
 }) {
   const [history, setHistory] = useState<Transcript | null>(null);
@@ -38,9 +45,13 @@ export default function ChatThread({
   const [isSending, setIsSending] = useState(false);
   const [selections, setSelections] = useState<Selections>({});
   const [focusedRole, setFocusedRole] = useState<RouteRole>("start");
-  const suggestions = history?.messages.findLast(
+  const [liveSuggestions, setLiveSuggestions] = useState(initialSuggestions);
+  const latestAssistant = history?.messages.findLast(
     (message) => !message.isUserMessage,
-  )?.suggestions;
+  );
+  const suggestions = liveSuggestions?.messageId === latestAssistant?.id
+    ? liveSuggestions?.prompts
+    : undefined;
   const route = useMemo(() => replayRoute(history?.messages ?? []), [history]);
   const startAnswer = currentAnswer(
     selections.start,
@@ -86,6 +97,10 @@ export default function ChatThread({
           if (update.type === "user_message") {
             if (pending.current === "message") setDraft("");
           } else {
+            const { id, suggestions } = update.message;
+            setLiveSuggestions(
+              suggestions?.length ? { messageId: id, prompts: suggestions } : undefined,
+            );
             pending.current = null;
             setIsSending(false);
           }
@@ -172,16 +187,21 @@ export default function ChatThread({
     sendMessage(draft.trim());
   }
 
-  function approve(event: FormEvent<HTMLFormElement>) {
+  function approve(event: FormEvent<HTMLFormElement>, messageId: string) {
     event.preventDefault();
+    const approvedStart = currentAnswer(startAnswer, messageId);
+    const approvedEnd = currentAnswer(endAnswer, messageId);
     const text = [
-      startPreview && `Start: ${startPreview.locationName}`,
-      endPreview && `Destination: ${endPreview.locationName}`,
+      approvedStart && startPreview && `Start: ${startPreview.locationName}`,
+      approvedEnd && endPreview && `Destination: ${endPreview.locationName}`,
     ]
       .filter(Boolean)
       .join("\n");
     if (text)
-      sendMessage(`Approved locations\n${text}`, { startAnswer, endAnswer });
+      sendMessage(`Approved locations\n${text}`, {
+        startAnswer: approvedStart,
+        endAnswer: approvedEnd,
+      });
   }
 
   function select(role: RouteRole, answer: AnswerRequest) {
@@ -189,10 +209,34 @@ export default function ChatThread({
     setSelections((current) => ({ ...current, [role]: answer }));
   }
 
+  function renderApproval(messageId: string) {
+    const startOffer = route.start.offer?.messageId === messageId
+      ? route.start.offer
+      : undefined;
+    const endOffer = route.destination.offer?.messageId === messageId
+      ? route.destination.offer
+      : undefined;
+    if (!startOffer && !endOffer) return null;
+
+    return (
+      <LocationApproval
+        start={startOffer}
+        destination={endOffer}
+        selected={{
+          start: currentAnswer(startAnswer, messageId),
+          destination: currentAnswer(endAnswer, messageId),
+        }}
+        disabled={isSending || status !== "ready"}
+        onSelect={select}
+        onSubmit={(event) => approve(event, messageId)}
+      />
+    );
+  }
+
   return (
     <section
       aria-label="Chat"
-      className="flex min-w-0 flex-1 flex-col gap-3 px-4 pb-4 pt-16"
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 px-4 pb-4 pt-16"
     >
       {history && (
         <h1 className="wrap-anywhere text-lg font-semibold">{history.title}</h1>
@@ -201,7 +245,7 @@ export default function ChatThread({
         ref={messages}
         role="log"
         aria-label="Messages"
-        className="max-h-[60dvh] min-h-0 flex-1 overflow-y-auto"
+        className="min-h-0 flex-1 overflow-y-auto max-md:max-h-[60dvh]"
       >
         {history && (
           <ol className="grid grid-cols-1 gap-3">
@@ -224,6 +268,7 @@ export default function ChatThread({
                       {message.flightRoute.label}
                     </span>
                   )}
+                {renderApproval(message.id)}
               </li>
             ))}
           </ol>
@@ -254,14 +299,6 @@ export default function ChatThread({
           {error}
         </p>
       )}
-      <LocationApproval
-        start={route.start.offer}
-        destination={route.destination.offer}
-        selected={{ start: startAnswer, destination: endAnswer }}
-        disabled={isSending || status !== "ready"}
-        onSelect={select}
-        onSubmit={approve}
-      />
       {suggestions && suggestions.length > 0 && (
         <div
           role="group"

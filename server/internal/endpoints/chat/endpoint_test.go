@@ -57,8 +57,12 @@ func TestChatLifecycle(t *testing.T) {
 		t.Fatalf("failed creation left messages: count=%d err=%v", count, err)
 	}
 
-	var created struct{ ChatID uuid.UUID }
-	postJSON(t, other, server.URL+"/chats", `{"messageText":"runway secret"}`, 201, &created)
+	var withoutSuggestions chatCreation
+	postJSON(t, other, server.URL+"/chats", `{"messageText":"runway secret"}`, 201, &withoutSuggestions)
+	if withoutSuggestions.Suggestions != nil {
+		t.Fatalf("unexpected suggestions: %+v", withoutSuggestions.Suggestions)
+	}
+	var created chatCreation
 	postJSON(t, owner, server.URL+"/chats", `{"messageText":"runway survey"}`, 201, &created)
 	socketURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/chats/" + created.ChatID.String() + "/messages"
 	dialChat(t, socketURL, http.DefaultClient, testOrigin, 401)
@@ -68,9 +72,13 @@ func TestChatLifecycle(t *testing.T) {
 	history := readEvent(t, first, "history").History
 	if history == nil || history.Title != "Survey planning" || len(history.Messages) != 2 ||
 		history.Messages[0].MessageText != "runway survey" || history.Messages[1].MessageText != "The runway cafe serves lunch." ||
-		len(history.Messages[0].Suggestions) != 0 || !slices.Equal(history.Messages[1].Suggestions, []string{"Plan a survey checklist"}) ||
+		len(history.Messages[0].Suggestions) != 0 || len(history.Messages[1].Suggestions) != 0 ||
 		history.Messages[0].IdExternal == uuid.Nil || history.Messages[1].IdExternal == uuid.Nil {
 		t.Fatalf("unexpected initial history: %+v", history)
+	}
+	if created.Suggestions == nil || created.Suggestions.MessageID != history.Messages[1].IdExternal ||
+		!slices.Equal(created.Suggestions.Prompts, []string{"Plan a survey checklist"}) {
+		t.Fatalf("unexpected creation suggestions: %+v", created.Suggestions)
 	}
 	sendTestMessage(t, first, "check history")
 	readEvent(t, first, "user_message")
@@ -81,8 +89,7 @@ func TestChatLifecycle(t *testing.T) {
 
 	second := dialChat(t, socketURL, owner, testOrigin, 101)
 	if history := readEvent(t, second, "history").History; history == nil || len(history.Messages) != 4 ||
-		!slices.Equal(history.Messages[1].Suggestions, []string{"Plan a survey checklist"}) ||
-		!slices.Equal(history.Messages[3].Suggestions, []string{"Summarize the survey"}) {
+		len(history.Messages[1].Suggestions) != 0 || len(history.Messages[3].Suggestions) != 0 {
 		t.Fatalf("unexpected reconnected history: %+v", history)
 	}
 	sendTestMessage(t, first, "first follow-up")
