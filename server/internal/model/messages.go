@@ -179,6 +179,7 @@ type CoverageDataset struct {
 
 type RouteOptions struct {
 	WeatherAware         bool     `json:"weatherAware,omitempty"`
+	AircraftModel        string   `json:"aircraftModel,omitempty"`
 	DepartureAt          string   `json:"departureAt,omitempty"`
 	CruiseAirspeedMps    *float64 `json:"cruiseAirspeedMps,omitempty"`
 	MaxWindSpeedMps      *float64 `json:"maxWindSpeedMps,omitempty"`

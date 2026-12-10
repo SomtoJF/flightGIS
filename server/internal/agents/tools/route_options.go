@@ -13,6 +13,7 @@ func updateOptions(previous model.RouteOptions, arguments string) (model.RouteOp
 	next := previous
 	var flags struct {
 		WeatherAware      *bool           `json:"weatherAware"`
+		AircraftModel     *string         `json:"aircraftModel"`
 		DepartureAt       *string         `json:"departureAt"`
 		CruiseAirspeedMps *float64        `json:"cruiseAirspeedMps"`
 		MaxWindSpeedMps   *float64        `json:"maxWindSpeedMps"`
@@ -50,6 +51,14 @@ func updateOptions(previous model.RouteOptions, arguments string) (model.RouteOp
 		}
 		next.DepartureAt = *flags.DepartureAt
 	}
+	if flags.AircraftModel != nil {
+		model := strings.Join(strings.Fields(*flags.AircraftModel), " ")
+		if !strings.EqualFold(model, previous.AircraftModel) {
+			next.AircraftModel = model
+			next.CruiseAirspeedMps = nil
+			next.MaxWindSpeedMps = nil
+		}
+	}
 	if flags.CruiseAirspeedMps != nil {
 		if !weather.Positive(*flags.CruiseAirspeedMps) {
 			return previous, errors.New("Cruise airspeed must be positive and finite.")
@@ -78,7 +87,7 @@ func setAltitude(raw json.RawMessage, target **float64) bool {
 func equalOptions(a, b model.RouteOptions) bool {
 	return a.ExtraClearanceMeters == b.ExtraClearanceMeters && a.Profile == b.Profile && a.Preview == b.Preview &&
 		sameNumber(a.AltitudeFt, b.AltitudeFt) && sameNumber(a.CeilingFt, b.CeilingFt) &&
-		a.WeatherAware == b.WeatherAware && a.DepartureAt == b.DepartureAt &&
+		a.WeatherAware == b.WeatherAware && a.DepartureAt == b.DepartureAt && a.AircraftModel == b.AircraftModel &&
 		sameNumber(a.CruiseAirspeedMps, b.CruiseAirspeedMps) && sameNumber(a.MaxWindSpeedMps, b.MaxWindSpeedMps)
 }
 

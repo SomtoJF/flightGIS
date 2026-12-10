@@ -74,6 +74,7 @@ func RouteDefinitions() []types.ToolDefinition {
 				"extraClearanceMeters": map[string]any{"type": "number", "minimum": 0, "maximum": maxRadius},
 				"profile":              map[string]string{"type": "string"}, "preview": map[string]string{"type": "boolean"},
 				"weatherAware": map[string]string{"type": "boolean"}, "departureAt": weatherTimeParameter,
+				"aircraftModel":     map[string]string{"type": "string", "description": "Exact drone model. A change clears saved aircraft speeds before applying any speeds supplied in this call."},
 				"cruiseAirspeedMps": speedParameter, "maxWindSpeedMps": speedParameter}),
 		},
 		{

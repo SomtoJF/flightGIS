@@ -59,7 +59,8 @@ func main() {
 	authEndpoint := auth.NewEndpoint(dependencies.GetDB(), secret, production)
 	authEndpoint.RegisterRoutes(r)
 	agent := chatagent.NewAgent(dependencies.GetAIPIClient(), os.Getenv("CHAT_MODEL"), tools.NewGeoapify(os.Getenv("GEOAPIFY_API_KEY")), airspace.Planner{DB: dependencies.GetDB(),
-		Weather: weather.NewOpenMeteo(os.Getenv("OPEN_METEO_ENDPOINT"), os.Getenv("OPEN_METEO_API_KEY"))})
+		Weather: weather.NewOpenMeteo(os.Getenv("OPEN_METEO_ENDPOINT"), os.Getenv("OPEN_METEO_API_KEY"))}).
+		WithWebSearch(tools.NewWebSearch(os.Getenv("SERPER_API_KEY")))
 	chat.NewEndpoint(dependencies.GetDB(), agent, clientOrigin).RegisterRoutes(r, authEndpoint.RequireUser)
 
 	defer func() {
