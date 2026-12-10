@@ -6,7 +6,8 @@ import { mapPin, type AirspaceZone, type Coordinates, type FlightRoute, type Map
 
 import { clearZoneLayers, extendZoneBounds, isZoneClick, routeZones, standaloneZones, syncZoneLayers, watchZoneLabels } from "@/lib/map-zones";
 
-import { clearWeatherLayers, syncWeatherLayers, weatherDetails, type WeatherView } from "@/lib/map-weather";
+import { clearWeatherLayers, syncWeatherLayers, weatherDetails, weatherGeoJSON, type WeatherView } from "@/lib/map-weather";
+import { animateWeather } from "@/lib/weather-animation";
 
 const ROUTE_SOURCE = "chat-flight-route";
 const PLAYBACK_DURATION = 1200;
@@ -225,10 +226,19 @@ export default function MapView({
       clearWeatherLayers(map);
       return;
     }
-    const sync = () => syncWeatherLayers(map, weather, weatherView, map.getLayer(ROUTE_SOURCE) ? ROUTE_SOURCE : undefined);
+    const data = weatherGeoJSON(weather, weatherView);
+    let stopAnimation: (() => void) | undefined;
+    const sync = () => {
+      syncWeatherLayers(map, data, weatherView, map.getLayer(ROUTE_SOURCE) ? ROUTE_SOURCE : undefined);
+      stopAnimation?.();
+      stopAnimation = animateWeather(map, data, weatherView);
+    };
     map.on("style.load", sync);
     if (styleReadyRef.current) sync();
-    return () => { map.off("style.load", sync); };
+    return () => {
+      map.off("style.load", sync);
+      stopAnimation?.();
+    };
   }, [weather, weatherView]);
 
   useEffect(() => {

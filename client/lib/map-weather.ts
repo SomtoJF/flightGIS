@@ -41,7 +41,7 @@ export function weatherGeoJSON(weather: RouteWeather, view: WeatherView) {
     geometry: { type: "Polygon"; coordinates: number[][][] } | { type: "Point"; coordinates: number[] };
   }[] = [];
   for (const cell of weather.cells ?? []) {
-    const sample = cell.hours.find(({ hour }) => hour === view.hour);
+    const sample = cell.hours.find(({ hour }) => Date.parse(hour) === Date.parse(view.hour));
     if (!sample) continue;
     const [west, south, east, north] = cell.bounds;
     const wind = windAtHeight(sample, weather.windHeightMeters);
@@ -75,8 +75,7 @@ export function weatherGeoJSON(weather: RouteWeather, view: WeatherView) {
   return { type: "FeatureCollection" as const, features };
 }
 
-export function syncWeatherLayers(map: mapboxgl.Map, weather: RouteWeather, view: WeatherView, before?: string) {
-  const data = weatherGeoJSON(weather, view);
+export function syncWeatherLayers(map: mapboxgl.Map, data: ReturnType<typeof weatherGeoJSON>, view: WeatherView, before?: string) {
   const source = map.getSource<mapboxgl.GeoJSONSource>(SOURCE);
   if (source) source.setData(data);
   else map.addSource(SOURCE, { type: "geojson", data });
@@ -88,19 +87,19 @@ export function syncWeatherLayers(map: mapboxgl.Map, weather: RouteWeather, view
       id: WIND_FILL, slot: "top", type: "fill", source: SOURCE, filter: [...polygon],
       paint: {
         "fill-color": ["step", ["get", "speedMps"], "#bae6fd", 5, "#38bdf8", 10, "#0369a1", 15, "#172554"],
-        "fill-opacity": 0.28,
+        "fill-opacity": 0.18,
       },
     }, before);
     map.addLayer({
       id: RAIN_FILL, slot: "top", type: "fill", source: SOURCE, filter: [...polygon],
       paint: {
-        "fill-color": ["step", ["get", "precipitation"], "#bbf7d0", 1, "#4ade80", 5, "#16a34a", 10, "#14532d"],
-        "fill-opacity": ["case", [">", ["get", "precipitation"], 0], 0.38, 0],
+        "fill-color": ["interpolate", ["linear"], ["get", "precipitation"], 0, "#7dd3fc", 1, "#38bdf8", 5, "#2563eb", 10, "#4338ca"],
+        "fill-opacity": ["interpolate", ["linear"], ["get", "precipitation"], 0, 0, 0.1, 0.19, 5, 0.33, 10, 0.44],
       },
     }, before);
     map.addLayer({
       id: OUTLINE, slot: "top", type: "line", source: SOURCE, filter: [...polygon],
-      paint: { "line-color": "#334155", "line-opacity": 0.65, "line-width": 1 },
+      paint: { "line-color": "#334155", "line-opacity": 0.35, "line-width": 1, "line-dasharray": [2, 2] },
     }, before);
     const textPaint: mapboxgl.SymbolLayerSpecification["paint"] = {
       "text-color": "#0f172a", "text-halo-color": "#fff", "text-halo-width": 1.5,
@@ -109,7 +108,7 @@ export function syncWeatherLayers(map: mapboxgl.Map, weather: RouteWeather, view
       id: ARROWS, slot: "top", type: "symbol", source: SOURCE,
       filter: ["all", [...point], [">", ["get", "speedMps"], 0.01]],
       layout: {
-        "text-field": "↑", "text-size": 28, "text-rotate": ["get", "towardDeg"],
+        "text-field": "↑", "text-size": 20, "text-rotate": ["get", "towardDeg"],
         "text-rotation-alignment": "map", "text-allow-overlap": true,
       },
       paint: textPaint,
