@@ -6,6 +6,8 @@ import { mapPin, type AirspaceZone, type Coordinates, type FlightRoute, type Map
 
 import { clearZoneLayers, extendZoneBounds, isZoneClick, routeZones, standaloneZones, syncZoneLayers, watchZoneLabels } from "@/lib/map-zones";
 
+import { clearWeatherLayers, syncWeatherLayers, weatherDetails, type WeatherView } from "@/lib/map-weather";
+
 const ROUTE_SOURCE = "chat-flight-route";
 const PLAYBACK_DURATION = 1200;
 
@@ -23,6 +25,7 @@ const PIN_STYLES = {
 type MapPins = Map<string, mapboxgl.Marker>;
 
 type MapViewProps = {
+  weatherView?: WeatherView;
   initialZoom: number;
   zoomRequest?: { level: number };
   onZoomChange: (level: number) => void;
@@ -104,10 +107,12 @@ export default function MapView({
   chatMapActive,
   animateRoute,
   onMapClick,
+  weatherView,
 }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<mapboxgl.Map | null>(null);
   const styleReadyRef = useRef(false);
+  const weatherPopup = useRef<mapboxgl.Popup | null>(null);
   const pinsRef = useRef<MapPins>(new Map());
   const chatMapActiveRef = useRef(chatMapActive);
 
@@ -136,8 +141,17 @@ export default function MapView({
     let disposed = false;
     const syncLevel = () => onZoomChange(Number(map.getZoom().toFixed(1)));
     const pins = pinsRef.current;
-    const dropPin = ({ point, lngLat: { lng, lat } }: mapboxgl.MapMouseEvent) => {
-      if (!isZoneClick(map, point)) onMapClick({ lng, lat });
+    const dropPin = ({ point, lngLat }: mapboxgl.MapMouseEvent) => {
+      const details = weatherDetails(map, point);
+      if (details) {
+        const content = document.createElement("div");
+        content.className = "whitespace-pre-line text-xs";
+        content.textContent = details;
+        weatherPopup.current?.remove();
+        weatherPopup.current = new mapboxgl.Popup().setLngLat(lngLat).setDOMContent(content).addTo(map);
+      } else if (!isZoneClick(map, point)) {
+        onMapClick({ lng: lngLat.lng, lat: lngLat.lat });
+      }
     };
 
     map.on("zoom", syncLevel);
@@ -201,6 +215,21 @@ export default function MapView({
       styleReadyRef.current,
     );
   }, [route, animateRoute]);
+
+  const weather = route?.flightRoute.weather;
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    weatherPopup.current?.remove();
+    if (!weather || !weatherView || (!weatherView.wind && !weatherView.precipitation)) {
+      clearWeatherLayers(map);
+      return;
+    }
+    const sync = () => syncWeatherLayers(map, weather, weatherView, map.getLayer(ROUTE_SOURCE) ? ROUTE_SOURCE : undefined);
+    map.on("style.load", sync);
+    if (styleReadyRef.current) sync();
+    return () => { map.off("style.load", sync); };
+  }, [weather, weatherView]);
 
   useEffect(() => {
     const map = mapRef.current;

@@ -6,16 +6,21 @@ import (
 	"strings"
 
 	"github.com/somtoJF/flightGIS/internal/model"
+	"github.com/somtoJF/flightGIS/internal/weather"
 )
 
 func updateOptions(previous model.RouteOptions, arguments string) (model.RouteOptions, error) {
 	next := previous
 	var flags struct {
-		Altitude  json.RawMessage `json:"altitudeFt"`
-		Ceiling   json.RawMessage `json:"ceilingFt"`
-		Clearance *float64        `json:"extraClearanceMeters"`
-		Profile   *string         `json:"profile"`
-		Preview   *bool           `json:"preview"`
+		WeatherAware      *bool           `json:"weatherAware"`
+		DepartureAt       *string         `json:"departureAt"`
+		CruiseAirspeedMps *float64        `json:"cruiseAirspeedMps"`
+		MaxWindSpeedMps   *float64        `json:"maxWindSpeedMps"`
+		Altitude          json.RawMessage `json:"altitudeFt"`
+		Ceiling           json.RawMessage `json:"ceilingFt"`
+		Clearance         *float64        `json:"extraClearanceMeters"`
+		Profile           *string         `json:"profile"`
+		Preview           *bool           `json:"preview"`
 	}
 	if err := json.Unmarshal([]byte(arguments), &flags); err != nil {
 		return next, errors.New("Provide valid route options.")
@@ -39,6 +44,30 @@ func updateOptions(previous model.RouteOptions, arguments string) (model.RouteOp
 			return next, errors.New("Provide either an altitude or ceiling between 0 and 60,000 ft AGL.")
 		}
 	}
+	if flags.DepartureAt != nil {
+		if _, err := weather.ParseTime(*flags.DepartureAt); err != nil {
+			return previous, err
+		}
+		next.DepartureAt = *flags.DepartureAt
+	}
+	if flags.CruiseAirspeedMps != nil {
+		if !weather.Positive(*flags.CruiseAirspeedMps) {
+			return previous, errors.New("Cruise airspeed must be positive and finite.")
+		}
+		next.CruiseAirspeedMps = flags.CruiseAirspeedMps
+	}
+	if flags.MaxWindSpeedMps != nil {
+		if !weather.Positive(*flags.MaxWindSpeedMps) {
+			return previous, errors.New("Max wind speed must be positive and finite.")
+		}
+		next.MaxWindSpeedMps = flags.MaxWindSpeedMps
+	}
+	if flags.DepartureAt != nil || flags.CruiseAirspeedMps != nil || flags.MaxWindSpeedMps != nil {
+		next.WeatherAware = true
+	}
+	if flags.WeatherAware != nil {
+		next.WeatherAware = *flags.WeatherAware
+	}
 	return next, nil
 }
 
@@ -48,5 +77,27 @@ func setAltitude(raw json.RawMessage, target **float64) bool {
 
 func equalOptions(a, b model.RouteOptions) bool {
 	return a.ExtraClearanceMeters == b.ExtraClearanceMeters && a.Profile == b.Profile && a.Preview == b.Preview &&
-		sameNumber(a.AltitudeFt, b.AltitudeFt) && sameNumber(a.CeilingFt, b.CeilingFt)
+		sameNumber(a.AltitudeFt, b.AltitudeFt) && sameNumber(a.CeilingFt, b.CeilingFt) &&
+		a.WeatherAware == b.WeatherAware && a.DepartureAt == b.DepartureAt &&
+		sameNumber(a.CruiseAirspeedMps, b.CruiseAirspeedMps) && sameNumber(a.MaxWindSpeedMps, b.MaxWindSpeedMps)
+}
+
+func missingWeatherInputs(options model.RouteOptions) []string {
+	if !options.WeatherAware {
+		return nil
+	}
+	var missing []string
+	if options.DepartureAt == "" {
+		missing = append(missing, "departure time with timezone offset")
+	}
+	if options.CruiseAirspeedMps == nil {
+		missing = append(missing, "cruise airspeed (m/s)")
+	}
+	if options.MaxWindSpeedMps == nil {
+		missing = append(missing, "aircraft max wind speed (m/s)")
+	}
+	if options.AltitudeFt == nil {
+		missing = append(missing, "planned flight altitude (ft AGL)")
+	}
+	return missing
 }

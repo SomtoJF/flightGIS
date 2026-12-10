@@ -106,6 +106,7 @@ type LocationAnswer struct {
 }
 
 type FlightRoute struct {
+	Weather        *RouteWeather     `json:"weather,omitempty"`
 	Geometry       RouteLine         `json:"geometry,omitzero"`
 	DistanceMeters float64           `json:"distanceMeters"`
 	Label          string            `json:"label"`
@@ -177,6 +178,10 @@ type CoverageDataset struct {
 }
 
 type RouteOptions struct {
+	WeatherAware         bool     `json:"weatherAware,omitempty"`
+	DepartureAt          string   `json:"departureAt,omitempty"`
+	CruiseAirspeedMps    *float64 `json:"cruiseAirspeedMps,omitempty"`
+	MaxWindSpeedMps      *float64 `json:"maxWindSpeedMps,omitempty"`
 	ExtraClearanceMeters float64  `json:"extraClearanceMeters"`
 	AltitudeFt           *float64 `json:"altitudeFt,omitempty"`
 	CeilingFt            *float64 `json:"ceilingFt,omitempty"`

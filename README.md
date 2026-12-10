@@ -37,6 +37,8 @@ OPENROUTER_API_KEY=replace-with-your-key
 GEOAPIFY_API_KEY=replace-with-your-key
 ```
 
+Weather uses Open-Meteo GFS seamless forecasts. Local non-commercial use needs no key. For commercial use, set `OPEN_METEO_API_KEY`. Set `OPEN_METEO_ENDPOINT` to override the default forecast URL, including when using a self-hosted provider. A key selects Open-Meteo's customer endpoint by default.
+
 Put the browser settings in `client/.env.local`.
 
 ```dotenv

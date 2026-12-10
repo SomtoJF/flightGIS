@@ -39,7 +39,38 @@ export type KeepOutZone = {
 };
 export type AirspaceZone = KeepOutZone & { kind: string };
 
+type Wind = { speedMps: number; fromDeg: number };
+type WeatherHour = {
+  hour: string;
+  wind10m: Wind;
+  wind80m: Wind;
+  wind120m: Wind;
+  gust10mMps: number;
+  precipitationMm: number;
+  weatherCode: number;
+};
+export type RouteWeather = {
+  status: "checked" | "conflict" | "unavailable";
+  detail?: string;
+  retryPrompt?: string;
+  departureAt: string;
+  arrivalAt?: string;
+  durationSeconds?: number;
+  maxWindSpeedMps: number;
+  windHeightMeters: number;
+  heightClamped?: boolean;
+  detoured?: boolean;
+  warnings?: string[];
+  cells?: {
+    bounds: [number, number, number, number];
+    gridCenter: Coordinates;
+    source: { provider: string; model: string; retrievedAt: string };
+    hours: WeatherHour[];
+  }[];
+};
+
 export type FlightRoute = {
+  weather?: RouteWeather;
   geometry?: { type: "LineString"; coordinates: [number, number][] };
   distanceMeters: number;
   label: string;

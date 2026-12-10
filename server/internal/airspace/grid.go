@@ -162,21 +162,33 @@ func (q *frontier) Pop() any {
 }
 
 func searchGrid(ctx context.Context, start, end point, zones []zone) []point {
-	if math.Abs(start[0]-end[0]) > 180 || math.Abs(start[1]+end[1]) >= 178 {
+	g, ok := legGrid(start, end)
+	if !ok {
 		return nil
+	}
+	return g.find(ctx, g.localZones(zones))
+}
+
+func legGrid(start, end point) (grid, bool) {
+	if math.Abs(start[0]-end[0]) > 180 || math.Abs(start[1]+end[1]) >= 178 {
+		return grid{}, false
 	}
 	g := grid{start: start, end: end, area: segmentBounds(start, end).pad(searchMargin - 2000)}
 	g.scaleX = metersPerDegree * math.Cos((start[1]+end[1])*math.Pi/360)
 	width := (g.area.maxX - g.area.minX) * g.scaleX
 	height := (g.area.maxY - g.area.minY) * metersPerDegree
 	g.step = max(500, math.Sqrt(width*height/26000))
+	return g, true
+}
+
+func (g grid) localZones(zones []zone) []zone {
 	legZones := make([]zone, 0, len(zones))
 	for _, item := range zones {
 		if item.near(point{g.area.minX, g.area.minY}, point{g.area.maxX, g.area.maxY}, 0) {
 			legZones = append(legZones, item)
 		}
 	}
-	return g.find(ctx, legZones)
+	return legZones
 }
 
 func (g grid) find(ctx context.Context, zones []zone) []point {

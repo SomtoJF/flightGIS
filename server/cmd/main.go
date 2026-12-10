@@ -14,6 +14,7 @@ import (
 	"github.com/somtoJF/flightGIS/internal/endpoints/health"
 	"github.com/somtoJF/flightGIS/internal/initializers"
 	"github.com/somtoJF/flightGIS/internal/initializers/env"
+	"github.com/somtoJF/flightGIS/internal/weather"
 )
 
 func init() {
@@ -57,7 +58,8 @@ func main() {
 	r.GET("/health", healthEndpoint.HealthCheck)
 	authEndpoint := auth.NewEndpoint(dependencies.GetDB(), secret, production)
 	authEndpoint.RegisterRoutes(r)
-	agent := chatagent.NewAgent(dependencies.GetAIPIClient(), os.Getenv("CHAT_MODEL"), tools.NewGeoapify(os.Getenv("GEOAPIFY_API_KEY")), airspace.Planner{DB: dependencies.GetDB()})
+	agent := chatagent.NewAgent(dependencies.GetAIPIClient(), os.Getenv("CHAT_MODEL"), tools.NewGeoapify(os.Getenv("GEOAPIFY_API_KEY")), airspace.Planner{DB: dependencies.GetDB(),
+		Weather: weather.NewOpenMeteo(os.Getenv("OPEN_METEO_ENDPOINT"), os.Getenv("OPEN_METEO_API_KEY"))})
 	chat.NewEndpoint(dependencies.GetDB(), agent, clientOrigin).RegisterRoutes(r, authEndpoint.RequireUser)
 
 	defer func() {

@@ -4,6 +4,8 @@ import { useCallback, useReducer, useState } from "react";
 import Chat from "@/components/chat";
 import MapControls from "@/components/map-controls";
 import MapView from "@/components/map-view";
+import RouteWeatherControls, { defaultWeatherView } from "@/components/route-weather-controls";
+import type { WeatherView } from "@/lib/map-weather";
 import { Button } from "@/components/ui/button";
 import type { AirspaceZone, Coordinates, RouteMap } from "@/lib/chat-route";
 import { initialMapState, mapReducer } from "@/lib/map-state";
@@ -21,6 +23,11 @@ export default function Home() {
   const [map, dispatch] = useReducer(mapReducer, initialMapState);
   const chatMap = map.playback ?? map.live;
   const visibleMap = chatMap ?? map.manual;
+  const weather = visibleMap.route?.flightRoute.weather;
+  const routeId = visibleMap.route?.id;
+  const [weatherSelection, setWeatherSelection] = useState<{ routeId: string; view: WeatherView }>();
+  const weatherView = weatherSelection && weatherSelection.routeId === routeId
+    ? weatherSelection.view : weather?.cells?.length ? defaultWeatherView(weather) : undefined;
 
   const syncChatMap = useCallback((map: RouteMap | null) => {
     dispatch({ type: "syncChat", map });
@@ -63,6 +70,7 @@ export default function Home() {
                 animateRoute={Boolean(map.playback)}
                 onMapClick={dropPin}
                 zones={map.zones}
+                weatherView={weatherView}
               />
             </div>
             {(chatMap || map.zones || map.manual.start || map.manual.destination) && (
@@ -74,6 +82,13 @@ export default function Home() {
               >
                 Clear map
               </Button>
+            )}
+            {routeId && weather && weatherView && (
+              <RouteWeatherControls
+                weather={weather}
+                view={weatherView}
+                onChange={(view) => setWeatherSelection({ routeId, view })}
+              />
             )}
             <MapControls
               zoom={zoom}

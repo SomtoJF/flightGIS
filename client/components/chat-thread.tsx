@@ -222,6 +222,30 @@ export default function ChatThread({
                     {(message.flightRoute.distanceMeters / 1000).toFixed(2)} km
                   </span>
                 ) : null}
+                {message.flightRoute?.weather && (
+                  <div className="mt-1 text-xs text-muted-foreground">
+                    {message.flightRoute.weather.detail && <p>{message.flightRoute.weather.detail}</p>}
+                    {message.flightRoute.weather.arrivalAt && (
+                      <p>Estimated arrival · {message.flightRoute.weather.arrivalAt.replace("T", " ").replace("Z", " UTC")}</p>
+                    )}
+                    {message.flightRoute.weather.warnings?.map((warning) => <p key={warning}>{warning}</p>)}
+                    {message.flightRoute.weather.heightClamped && (
+                      <p>ETA uses the nearest forecast height · {message.flightRoute.weather.windHeightMeters} m AGL</p>
+                    )}
+                    {message.flightRoute.weather.retryPrompt && route.route?.id === message.id && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="mt-2 rounded-full"
+                        disabled={isSending || status !== "ready"}
+                        onClick={() => sendMessage(message.flightRoute?.weather?.retryPrompt ?? "")}
+                      >
+                        Retry weather
+                      </Button>
+                    )}
+                  </div>
+                )}
                 {message.flightRoute?.coverage && (
                   <div className="mt-1 text-xs text-muted-foreground">
                     {message.flightRoute.coverage.status === "stale" && (

@@ -11,12 +11,16 @@ import (
 	"time"
 
 	"github.com/somtoJF/flightGIS/internal/model"
+	"github.com/somtoJF/flightGIS/internal/weather"
 	"gorm.io/gorm"
 )
 
 const directLabel = "Direct preview · airspace and weather unchecked."
 
-type Planner struct{ DB *gorm.DB }
+type Planner struct {
+	DB      *gorm.DB
+	Weather weather.Provider
+}
 
 type RequiredPoint struct {
 	Name        string
@@ -59,15 +63,24 @@ func (p Planner) Compute(ctx context.Context, request Request) (*model.FlightRou
 		return routeResult(direct, "preview", label, "", &coverage, nil), nil
 	}
 	if p.DB == nil {
-		return unavailable(direct, request), nil
+		result := unavailable(direct, request)
+		if request.Options.WeatherAware {
+			return p.applyWeather(ctx, request, result, nil, false)
+		}
+		return result, nil
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	airspaceCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	var result *model.FlightRoute
-	err := p.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var zones []zone
+	err := p.DB.WithContext(airspaceCtx).Transaction(func(tx *gorm.DB) error {
 		var err error
-		result, err = plan(tx, request, direct)
+		zones, err = loadZones(tx, request)
+		if err != nil {
+			return err
+		}
+		result, err = plan(tx, request, direct, zones)
 		return err
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
@@ -75,7 +88,18 @@ func (p Planner) Compute(ctx context.Context, request Request) (*model.FlightRou
 		if errors.As(err, &input) {
 			return nil, err
 		}
-		return unavailable(direct, request), err
+		result = unavailable(direct, request)
+		if request.Options.WeatherAware {
+			checked, weatherErr := p.applyWeather(ctx, request, result, nil, false)
+			if weatherErr != nil {
+				return nil, weatherErr
+			}
+			return checked, err
+		}
+		return result, err
+	}
+	if request.Options.WeatherAware {
+		return p.applyWeather(ctx, request, result, zones, true)
 	}
 	return result, nil
 }
@@ -92,11 +116,7 @@ func unavailable(direct []point, request Request) *model.FlightRoute {
 	return routeResult(direct, "preview", directLabel, "", &coverage, nil)
 }
 
-func plan(tx *gorm.DB, request Request, direct []point) (*model.FlightRoute, error) {
-	zones, err := loadZones(tx, request)
-	if err != nil {
-		return nil, err
-	}
+func plan(tx *gorm.DB, request Request, direct []point, zones []zone) (*model.FlightRoute, error) {
 	relevant := make(map[string]bool)
 	markBlockers(direct, zones, relevant)
 	for index, p := range direct {

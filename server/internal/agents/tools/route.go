@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/somtoJF/flightGIS/internal/aipi/types"
@@ -19,6 +20,7 @@ const (
 	resolveLocationTool = "ResolveLocation"
 	computeRouteTool    = "ComputeRoute"
 	coverageTool        = "GetAirspaceCoverage"
+	currentTimeTool     = "GetCurrentTime"
 	maxRouteSlots       = 12
 	maxRadius           = 50000
 )
@@ -58,7 +60,7 @@ func RouteDefinitions() []types.ToolDefinition {
 		return map[string]any{"type": "array", "items": item, "maxItems": maxRouteSlots}
 	}
 	altitude := map[string]any{"type": []string{"number", "null"}, "minimum": 0, "maximum": 60000}
-	return []types.ToolDefinition{
+	return append([]types.ToolDefinition{
 		{
 			Name:        resolveLocationTool,
 			Description: "Resolve changed route locations together. Include waypoints and avoid areas only when requested and changed. Each supplied list replaces its group in user-requested order. An empty list clears the group. Use single matches immediately and present pending choices for approval together.",
@@ -67,18 +69,25 @@ func RouteDefinitions() []types.ToolDefinition {
 		},
 		{
 			Name:        computeRouteTool,
-			Description: "Compute a recreational draft using the airspace catalog, resolved start and destination, and any user-requested waypoints or avoid areas. Omit unchanged options. Altitude or ceiling is feet AGL. Null altitude or ceiling restores the 400 ft default. Set preview for an explicit direct preview. Report the returned status, coverage and distance.",
+			Description: "Compute a recreational draft using the airspace catalog, resolved start and destination, and any user-requested waypoints or avoid areas. Omit unchanged options. Altitude or ceiling is feet AGL. Null altitude or ceiling restores the 400 ft default. Set preview for an explicit direct preview. For weather-aware routing provide departure with timezone, cruise airspeed, max wind speed and planned altitude AGL. Set weatherAware false for an airspace-only draft. Report the returned status, coverage, distance and weather result.",
 			Parameters: toolParameters(map[string]any{"start": point, "end": point, "altitudeFt": altitude, "ceilingFt": altitude,
 				"extraClearanceMeters": map[string]any{"type": "number", "minimum": 0, "maximum": maxRadius},
-				"profile":              map[string]string{"type": "string"}, "preview": map[string]string{"type": "boolean"}}),
+				"profile":              map[string]string{"type": "string"}, "preview": map[string]string{"type": "boolean"},
+				"weatherAware": map[string]string{"type": "boolean"}, "departureAt": weatherTimeParameter,
+				"cruiseAirspeedMps": speedParameter, "maxWindSpeedMps": speedParameter}),
 		},
 		{
 			Name:        coverageTool,
 			Description: "Check airport catalog geographic coverage and freshness at one location without changing the route. Provide either a named place query or exact coordinates.",
 			Parameters:  toolParameters(map[string]any{"location": point, "place": location}),
 		},
+		{
+			Name:        currentTimeTool,
+			Description: "Return the current date and time in UTC as an RFC3339 timestamp. Takes no arguments.",
+			Parameters:  toolParameters(map[string]any{}, []string{}...),
+		},
 		airspaceZonesDefinition(),
-	}
+	}, weatherDefinitions(point, location)...)
 }
 
 func (r *RouteTools) Call(ctx context.Context, call types.ToolCall) (string, bool, error) {
@@ -91,8 +100,14 @@ func (r *RouteTools) Call(ctx context.Context, call types.ToolCall) (string, boo
 		if route, ok := result.(*model.FlightRoute); ok {
 			result = summarizeRoute(route)
 		}
+	case forecastTool:
+		result = r.getWeatherForecast(ctx, call.Arguments)
+	case etaTool:
+		result = calculateETA(call.Arguments)
 	case coverageTool:
 		result = r.coverage(ctx, call.Arguments)
+	case currentTimeTool:
+		result = time.Now().UTC()
 	case airspaceZonesTool:
 		result = r.getAirspaceZones(ctx, call.Arguments)
 	default:
@@ -261,6 +276,9 @@ func (r *RouteTools) compute(ctx context.Context, arguments string) any {
 	if err != nil {
 		return lookupResult{Error: err.Error()}
 	}
+	if missing := missingWeatherInputs(options); len(missing) > 0 && !options.Preview {
+		return lookupResult{Error: "Provide " + strings.Join(missing, ", ") + ". For an airspace-only draft set weatherAware false."}
+	}
 	if len(route.Avoid) > 0 {
 		if err := r.resolveAvoidAreas(ctx, route.Avoid); err != nil {
 			return lookupResult{Error: err.Error()}
@@ -343,9 +361,20 @@ func summarizeRoute(route *model.FlightRoute) any {
 			names = append(names, zone.Name)
 		}
 	}
-	return map[string]any{"label": route.Label, "status": route.Status, "detail": route.Detail,
+	result := map[string]any{"label": route.Label, "status": route.Status, "detail": route.Detail,
 		"distanceMeters": route.DistanceMeters, "coverage": route.Coverage,
 		"directBlockers": names, "keepOutZoneCount": len(route.KeepOutZones)}
+	if w := route.Weather; w != nil {
+		summary := map[string]any{"status": w.Status, "detail": w.Detail, "retryPrompt": w.RetryPrompt,
+			"departureAt": w.DepartureAt, "arrivalAt": w.ArrivalAt, "durationSeconds": w.DurationSeconds,
+			"warnings": w.Warnings, "detoured": w.Detoured, "windHeightMeters": w.WindHeightMeters,
+			"heightClamped": w.HeightClamped, "checkedHours": w.CheckedHours}
+		if len(w.Cells) > 0 {
+			summary["source"] = w.Cells[0].Source
+		}
+		result["weather"] = summary
+	}
+	return result
 }
 
 func (r *RouteTools) coverage(ctx context.Context, arguments string) any {
