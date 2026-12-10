@@ -91,48 +91,46 @@ export default function MapControls({
           </button>
         </div>
         {(items.length > 0 || zonesVisible) && (
-          <div className="grid w-44 min-w-0 gap-2 self-start border-l border-neutral-300 pl-2">
-            <ul aria-label="Map items" className="grid gap-1">
-              {items.map(({ id, label }) => {
-                const detail = id === "route"
-                  ? routeMap.route?.flightRoute.label
-                  : routeMap[id]?.locationName;
-                return (
-                  <li key={id} className="flex items-center justify-between gap-1">
-                    <span className="min-w-0">
-                      <span className="block text-xs font-semibold">{label}</span>
-                      {detail && (
-                        <span title={detail} className="block truncate text-xs text-neutral-600">
-                          {detail}
-                        </span>
-                      )}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      className="hover:bg-red-100 hover:text-red-700"
-                      aria-label={`Delete ${label.toLowerCase()}`}
-                      onClick={() => onDeleteItem(id)}
-                    >
-                      <Trash2 aria-hidden="true" />
-                    </Button>
-                  </li>
-                );
-              })}
-              {zonesVisible && (
-                <li>
-                  <Button type="button" variant="ghost" size="sm" onClick={onRemoveZones}>
+          <ul aria-label="Map items" className="grid w-44 min-w-28 gap-1 self-start border-l border-neutral-300 pl-2">
+            {items.map(({ id, label }) => {
+              const detail = id === "route"
+                ? routeMap.route?.flightRoute.label
+                : routeMap[id]?.locationName;
+              return (
+                <li key={id} className="flex items-center justify-between gap-1">
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold">{label}</span>
+                    {detail && (
+                      <span title={detail} className="block truncate text-xs text-neutral-600">
+                        {detail}
+                      </span>
+                    )}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="hover:bg-red-100 hover:text-red-700"
+                    aria-label={`Delete ${label.toLowerCase()}`}
+                    onClick={() => onDeleteItem(id)}
+                  >
                     <Trash2 aria-hidden="true" />
-                    Remove zones
                   </Button>
                 </li>
-              )}
-            </ul>
-            {weather && weatherView && (
-              <RouteWeatherControls weather={weather} view={weatherView} onChange={onWeatherChange} />
+              );
+            })}
+            {zonesVisible && (
+              <li>
+                <Button type="button" variant="ghost" size="sm" onClick={onRemoveZones}>
+                  <Trash2 aria-hidden="true" />
+                  Remove zones
+                </Button>
+              </li>
             )}
-          </div>
+          </ul>
+        )}
+        {weather && weatherView && (
+          <RouteWeatherControls weather={weather} view={weatherView} onChange={onWeatherChange} />
         )}
       </div>
     </section>

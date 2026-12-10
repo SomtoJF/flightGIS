@@ -22,7 +22,7 @@ export default function RouteWeatherControls({ weather, view, onChange }: {
   if (!selected) items.unshift({ value: view.hour, label: "Departure hour · no sample" });
   const source = weather.cells?.[0]?.source.provider;
   return (
-    <section aria-label="Weather" className="grid gap-1.5 border-t border-neutral-300 pt-2 text-xs">
+    <section aria-label="Weather" className="grid w-44 shrink-0 gap-1.5 self-start border-l border-neutral-300 pl-2 text-xs">
       <h2 className="font-semibold">Weather</h2>
       <div className="flex flex-wrap gap-x-3 gap-y-1">
         <label className="flex items-center gap-1.5">
