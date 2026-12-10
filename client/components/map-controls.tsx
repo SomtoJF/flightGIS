@@ -1,5 +1,7 @@
 import { useId, useState } from "react";
 import { ChevronDown, ChevronUp, SlidersVertical, Trash2 } from "lucide-react";
+import RouteWeatherControls from "@/components/route-weather-controls";
+import type { WeatherView } from "@/lib/map-weather";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import type { MapItem, RouteMap } from "@/lib/chat-route";
@@ -19,12 +21,17 @@ type MapControlsProps = {
   onDeleteItem: (item: MapItem) => void;
   zonesVisible: boolean;
   onRemoveZones: () => void;
+  weatherView?: WeatherView;
+  onWeatherChange: (view: WeatherView) => void;
 };
 
-export default function MapControls({ zoom, onZoomChange, routeMap, onDeleteItem, zonesVisible, onRemoveZones }: MapControlsProps) {
+export default function MapControls({
+  zoom, onZoomChange, routeMap, onDeleteItem, zonesVisible, onRemoveZones, weatherView, onWeatherChange,
+}: MapControlsProps) {
   const [expanded, setExpanded] = useState(true);
   const contentId = useId();
   const items = MAP_ITEMS.filter(({ id }) => routeMap[id]);
+  const weather = routeMap.route?.flightRoute.weather;
 
   return (
     <section
@@ -84,43 +91,48 @@ export default function MapControls({ zoom, onZoomChange, routeMap, onDeleteItem
           </button>
         </div>
         {(items.length > 0 || zonesVisible) && (
-          <ul aria-label="Map items" className="flex w-44 min-w-28 flex-col gap-1 self-start border-l border-neutral-300 pl-2">
-            {items.map(({ id, label }) => {
-              const detail = id === "route"
-                ? routeMap.route?.flightRoute.label
-                : routeMap[id]?.locationName;
-              return (
-                <li key={id} className="flex items-center justify-between gap-1">
-                  <span className="min-w-0">
-                    <span className="block text-xs font-semibold">{label}</span>
-                    {detail && (
-                      <span title={detail} className="block truncate text-xs text-neutral-600">
-                        {detail}
-                      </span>
-                    )}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className="hover:bg-red-100 hover:text-red-700"
-                    aria-label={`Delete ${label.toLowerCase()}`}
-                    onClick={() => onDeleteItem(id)}
-                  >
+          <div className="grid w-44 min-w-0 gap-2 self-start border-l border-neutral-300 pl-2">
+            <ul aria-label="Map items" className="grid gap-1">
+              {items.map(({ id, label }) => {
+                const detail = id === "route"
+                  ? routeMap.route?.flightRoute.label
+                  : routeMap[id]?.locationName;
+                return (
+                  <li key={id} className="flex items-center justify-between gap-1">
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold">{label}</span>
+                      {detail && (
+                        <span title={detail} className="block truncate text-xs text-neutral-600">
+                          {detail}
+                        </span>
+                      )}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="hover:bg-red-100 hover:text-red-700"
+                      aria-label={`Delete ${label.toLowerCase()}`}
+                      onClick={() => onDeleteItem(id)}
+                    >
+                      <Trash2 aria-hidden="true" />
+                    </Button>
+                  </li>
+                );
+              })}
+              {zonesVisible && (
+                <li>
+                  <Button type="button" variant="ghost" size="sm" onClick={onRemoveZones}>
                     <Trash2 aria-hidden="true" />
+                    Remove zones
                   </Button>
                 </li>
-              );
-            })}
-            {zonesVisible && (
-              <li>
-                <Button type="button" variant="ghost" size="sm" onClick={onRemoveZones}>
-                  <Trash2 aria-hidden="true" />
-                  Remove zones
-                </Button>
-              </li>
+              )}
+            </ul>
+            {weather && weatherView && (
+              <RouteWeatherControls weather={weather} view={weatherView} onChange={onWeatherChange} />
             )}
-          </ul>
+          </div>
         )}
       </div>
     </section>

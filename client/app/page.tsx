@@ -4,7 +4,7 @@ import { useCallback, useReducer, useState } from "react";
 import Chat from "@/components/chat";
 import MapControls from "@/components/map-controls";
 import MapView from "@/components/map-view";
-import RouteWeatherControls, { defaultWeatherView } from "@/components/route-weather-controls";
+import { defaultWeatherView } from "@/components/route-weather-controls";
 import type { WeatherView } from "@/lib/map-weather";
 import { Button } from "@/components/ui/button";
 import type { AirspaceZone, Coordinates, RouteMap } from "@/lib/chat-route";
@@ -83,13 +83,6 @@ export default function Home() {
                 Clear map
               </Button>
             )}
-            {routeId && weather && weatherView && (
-              <RouteWeatherControls
-                weather={weather}
-                view={weatherView}
-                onChange={(view) => setWeatherSelection({ routeId, view })}
-              />
-            )}
             <MapControls
               zoom={zoom}
               onZoomChange={changeZoom}
@@ -97,6 +90,8 @@ export default function Home() {
               onDeleteItem={(item) => dispatch({ type: "delete", item })}
               zonesVisible={Boolean(map.zones)}
               onRemoveZones={() => dispatch({ type: "removeZones" })}
+              weatherView={weatherView}
+              onWeatherChange={(view) => { if (routeId) setWeatherSelection({ routeId, view }); }}
             />
           </section>
         </ResizablePanel>
