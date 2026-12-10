@@ -85,7 +85,7 @@ func TestWebSearchPipeline(t *testing.T) {
 					return webResponse(200, "<body><article>Secondary evidence</article></body>"), nil
 				}
 			})
-			query := "What are the documented cruise airspeed and wind limit?"
+			query := "What are the documented cruise airspeed and wind limit? Maximum speed alone leaves cruise airspeed unresolved."
 			provider := webTestProvider{
 				decide: func(req types.JevRequest) (types.JevResponse, error) {
 					decisions++
@@ -97,6 +97,9 @@ func TestWebSearchPipeline(t *testing.T) {
 					scores := []float64{0.9, 0.7, 0.7, 0.7, 0.1, 0.8}
 					answers := make(map[string]types.JevAnswer)
 					for i, candidate := range candidates {
+						if !strings.Contains(req.Questions[candidate.ID].Instructions, "candidate "+candidate.ID+" ") {
+							t.Fatalf("question does not identify its candidate: %+v", req.Questions[candidate.ID])
+						}
 						answers[candidate.ID] = types.JevAnswer{Noul: &scores[i]}
 					}
 					return types.JevResponse{Answers: answers}, nil
@@ -114,9 +117,6 @@ func TestWebSearchPipeline(t *testing.T) {
 						Snippet:   "From Serper",
 					}, Markdown: example.page}) || evidence.Pages[1].ID != "web-1-7" || evidence.Pages[2].ID != "web-1-3" {
 						t.Fatalf("incorrect synthesis input: %+v (%v)", evidence, err)
-					}
-					if !strings.Contains(req.SystemMessage, "Maximum speed alone leaves cruise airspeed unresolved") {
-						t.Fatal("missing top speed instructions")
 					}
 					return types.AIPIResponse{Content: `{"claims":` + example.claims + `}`}, nil
 				},
@@ -176,6 +176,31 @@ func callWebSearch(t *testing.T, turn *WebSearchTurn, provider types.AIPI, args 
 	return result
 }
 
+func TestSelectResultsUsesRankWithoutScoreCutoff(t *testing.T) {
+	scores := []float64{0.01, 0.3, 0.3, 0.9, 0.2}
+	var candidates []searchCandidate
+	answers := make(map[string]types.JevAnswer)
+	for i := range scores {
+		id := fmt.Sprintf("web-1-%d", i+1)
+		candidates = append(candidates, searchCandidate{webSource: webSource{ID: id}})
+		answers[id] = types.JevAnswer{Noul: &scores[i]}
+	}
+	provider := webTestProvider{decide: func(types.JevRequest) (types.JevResponse, error) {
+		return types.JevResponse{Answers: answers}, nil
+	}}
+	selected, err := selectResults(t.Context(), provider, "query", candidates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, candidate := range selected {
+		ids = append(ids, candidate.ID)
+	}
+	if !reflect.DeepEqual(ids, []string{"web-1-4", "web-1-2", "web-1-3", "web-1-5"}) {
+		t.Fatalf("unexpected selection: %v", ids)
+	}
+}
+
 func TestWebSearchUnavailable(t *testing.T) {
 	args := `{"searchTerm":"Acme drone","query":"Cruise airspeed"}`
 	search := NewWebSearch("")
@@ -188,6 +213,27 @@ func TestWebSearchUnavailable(t *testing.T) {
 	})
 	if result := callWebSearch(t, search.NewTurn(), nil, args); result.Status != "unavailable" || len(result.Sources) != 0 {
 		t.Fatalf("provider failure returned %+v", result)
+	}
+}
+
+func TestWebSearchSynthesisTimeoutReturnsUnavailable(t *testing.T) {
+	search := NewWebSearch("test")
+	search.pages = webTestTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/robots.txt" {
+			return webResponse(404, ""), nil
+		}
+		return webResponse(200, "<main>The club publishes its visitor rules.</main>"), nil
+	})
+	candidate := searchCandidate{webSource: webSource{ID: "web-1-1", URL: "https://club.example/rules"}}
+	provider := webTestProvider{answer: func(req types.AIPIRequest) (types.AIPIResponse, error) {
+		if !strings.Contains(req.UserMessage, "visitor rules") {
+			t.Fatalf("invalid synthesis request: %+v", req)
+		}
+		return types.AIPIResponse{}, context.DeadlineExceeded
+	}}
+	result := search.answerFromResults(t.Context(), provider, "What are the visitor rules?", []searchCandidate{candidate})
+	if result.Status != "unavailable" || result.Answer != "" || len(result.Sources) != 0 {
+		t.Fatalf("unexpected result after synthesis timeout: %+v", result)
 	}
 }
 
