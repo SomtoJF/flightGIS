@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,7 +16,10 @@ import (
 	"gorm.io/gorm"
 )
 
-const directLabel = "Direct preview · airspace and weather unchecked."
+const (
+	directLabel          = "Direct preview · airspace and weather unchecked."
+	unresolvedActivation = "activation of potentially applicable published restrictions"
+)
 
 type Planner struct {
 	DB      *gorm.DB
@@ -42,8 +46,9 @@ type Request struct {
 
 type zone struct {
 	model.KeepOutZone
-	Unresolved bool
-	parts      []boundedPolygon
+	AltitudeUnresolved   bool
+	ActivationUnresolved bool
+	parts                []boundedPolygon
 }
 
 func (p Planner) Compute(ctx context.Context, request Request) (*model.FlightRoute, error) {
@@ -172,28 +177,33 @@ func markBlockers(path []point, zones []zone, relevant map[string]bool) {
 	}
 }
 
+type storedRouteZone struct {
+	ID, Name, Source, Geometry       string
+	VerticalReference                string
+	FloorReference, CeilingReference string
+	LocalType                        string
+	Floor                            float64
+	Ceiling                          *float64
+	ActivationUnknown                bool
+}
+
 func loadZones(tx *gorm.DB, request Request) ([]zone, error) {
-	low, high := altitudeBand(request.Options)
-	var rows []struct {
-		ID, Name, Source, Geometry string
-		Unresolved                 bool
-	}
-	// Keep zones from stale snapshots in the check and report freshness independently.
-	const effective = `CASE WHEN ? > 0 THEN ST_Buffer(z.geom::geography, ?)::geometry ELSE z.geom END`
-	envelope := routeEnvelope(request.Points, searchMargin+request.Options.ExtraClearanceMeters+10000)
-	if err := tx.Raw(`SELECT z.id_external AS id, r.name, r.source,
-		ST_AsGeoJSON(`+effective+`, 15) AS geometry, z.vertical_reference<>'AGL' AS unresolved
-		FROM airspace_keep_out_zones z JOIN airspace_source_records r ON r.id=z.source_record_id
-		WHERE z.deleted_at IS NULL AND r.deleted_at IS NULL AND z.geom && ST_MakeEnvelope(?,?,?,?,4326)
-		AND (z.vertical_reference<>'AGL' OR (z.floor_ft<=? AND (z.ceiling_ft IS NULL OR z.ceiling_ft>=?)))
-		ORDER BY z.id`, request.Options.ExtraClearanceMeters, request.Options.ExtraClearanceMeters,
-		envelope.minX, envelope.minY, envelope.maxX, envelope.maxY, high, low).Scan(&rows).Error; err != nil {
+	rows, err := queryRouteZones(tx, request)
+	if err != nil {
 		return nil, err
 	}
+	low, high := altitudeBand(request.Options)
 	zones := make([]zone, 0, len(rows)+len(request.Avoid))
 	for _, row := range rows {
-		item := zone{KeepOutZone: model.KeepOutZone{ID: row.ID, Name: row.Name, Source: row.Source,
-			Attribution: row.Source, Geometry: json.RawMessage(row.Geometry)}, Unresolved: row.Unresolved}
+		applies, altitudeUnresolved := routeZoneAltitude(row, low, high)
+		if !applies {
+			continue
+		}
+		item := zone{
+			KeepOutZone: model.KeepOutZone{ID: row.ID, Name: row.Name, Source: row.Source,
+				Attribution: row.Source, Geometry: json.RawMessage(row.Geometry)},
+			AltitudeUnresolved: altitudeUnresolved, ActivationUnresolved: row.ActivationUnknown,
+		}
 		if err := item.prepare(); err != nil {
 			return nil, err
 		}
@@ -207,6 +217,46 @@ func loadZones(tx *gorm.DB, request Request) ([]zone, error) {
 		zones = append(zones, item)
 	}
 	return zones, nil
+}
+
+func queryRouteZones(tx *gorm.DB, request Request) ([]storedRouteZone, error) {
+	const effective = `CASE WHEN ? > 0 THEN ST_Buffer(z.geom::geography, ?)::geometry ELSE z.geom END`
+	clearance := request.Options.ExtraClearanceMeters
+	envelope := routeEnvelope(request.Points, searchMargin+clearance+10000)
+	var rows []storedRouteZone
+	// Keep zones from stale snapshots in the check and report freshness independently.
+	err := tx.Raw(`SELECT z.id_external AS id, r.name, r.source,
+		ST_AsGeoJSON(`+effective+`, 15) AS geometry, z.vertical_reference,
+		z.floor_ft AS floor, z.ceiling_ft AS ceiling,
+		COALESCE(r.properties->>'floorReference', '') AS floor_reference,
+		COALESCE(r.properties->>'ceilingReference', '') AS ceiling_reference,
+		COALESCE(r.properties->>'localType', '') AS local_type,
+		(r.source=? AND r.properties @> '{"activationUnknown":true}'::jsonb) AS activation_unknown
+		FROM airspace_keep_out_zones z JOIN airspace_source_records r ON r.id=z.source_record_id
+		WHERE z.deleted_at IS NULL AND r.deleted_at IS NULL AND z.geom && ST_MakeEnvelope(?,?,?,?,4326)
+		ORDER BY z.id`, clearance, clearance, ukSource, envelope.minX, envelope.minY, envelope.maxX, envelope.maxY).Scan(&rows).Error
+	return rows, err
+}
+
+func routeZoneAltitude(row storedRouteZone, low, high float64) (applies, unresolved bool) {
+	if row.Source != ukSource {
+		if row.VerticalReference != "AGL" {
+			return true, true
+		}
+		return row.Floor <= high && (row.Ceiling == nil || *row.Ceiling >= low), false
+	}
+	floorKnown := row.FloorReference == "SFC" && row.Floor == 0
+	ceilingKnown := row.CeilingReference == "SFC" && row.Ceiling != nil
+	// The planner accepts AGL. MSL and flight levels need terrain or pressure
+	// data before they can rule out a published volume.
+	if ceilingKnown && *row.Ceiling < low {
+		// UK aerodrome restrictions use height above the airfield.
+		if row.LocalType == "FRZ" || row.LocalType == "RPZ" {
+			return true, true
+		}
+		return false, false
+	}
+	return true, !floorKnown || !ceilingKnown
 }
 
 type AvoidError struct{ Name string }
@@ -288,26 +338,34 @@ func checkedResult(tx *gorm.DB, line, check []point, req Request, zones []zone, 
 	if err != nil {
 		return nil, err
 	}
-	for _, item := range zones {
-		if item.Unresolved {
-			coverage.AltitudeCheck = "unresolved"
-		}
-	}
-	var saved []model.KeepOutZone
-	var detoured bool
-	for _, item := range zones {
-		if relevant[item.ID] {
-			saved = append(saved, item.KeepOutZone)
-			detoured = detoured || item.DirectBlocker
-		}
-	}
-	if status == "draft" && (coverage.Status != "covered" || coverage.AltitudeCheck == "unresolved") {
+	saved, detoured, unknownActivation := summarizeRouteZones(zones, relevant, &coverage)
+	if status == "draft" && (coverage.Status != "covered" || coverage.AltitudeCheck == "unresolved" || unknownActivation) {
 		status, label = "draft_with_gaps", "Recreational draft · airspace checks incomplete."
 		if coverage.Status == "unavailable" && !detoured && len(req.Avoid) == 0 {
 			status, label = "preview", directLabel
 		}
 	}
 	return routeResult(line, status, label, detail, &coverage, saved), nil
+}
+
+func summarizeRouteZones(zones []zone, relevant map[string]bool, coverage *model.AirspaceCoverage) ([]model.KeepOutZone, bool, bool) {
+	var saved []model.KeepOutZone
+	var detoured, unknownActivation bool
+	for _, item := range zones {
+		if !relevant[item.ID] {
+			continue
+		}
+		saved = append(saved, item.KeepOutZone)
+		detoured = detoured || item.DirectBlocker
+		unknownActivation = unknownActivation || item.ActivationUnresolved
+		if item.AltitudeUnresolved {
+			coverage.AltitudeCheck = "unresolved"
+		}
+	}
+	if unknownActivation {
+		coverage.Unchecked = append(coverage.Unchecked, unresolvedActivation)
+	}
+	return saved, detoured, unknownActivation
 }
 
 func altitudeBand(options model.RouteOptions) (float64, float64) {
@@ -327,7 +385,7 @@ func coverageFor(options model.RouteOptions, status string) model.AirspaceCovera
 	}
 	coverage := model.AirspaceCoverage{Status: status, AltitudeCheck: altitudeCheck,
 		AltitudeFt: options.AltitudeFt, CeilingFt: options.CeilingFt,
-		Unchecked: []string{"published restricted airspace", "temporary restrictions", "terrain", "weather"}}
+		Unchecked: []string{publishedAirspace, "temporary restrictions", "terrain", "weather"}}
 	if coverage.AltitudeFt == nil && coverage.CeilingFt == nil && recreational(options.Profile) {
 		ceiling := 400.0
 		coverage.CeilingFt = &ceiling
@@ -355,30 +413,35 @@ func (p Planner) Coverage(ctx context.Context, location model.Coordinates) (mode
 
 func queryCoverage(tx *gorm.DB, geometry string, options model.RouteOptions) (model.AirspaceCoverage, error) {
 	var result struct {
-		Covered  bool
-		Stale    bool
-		Datasets string
+		Covered   bool
+		Published bool
+		Stale     bool
+		Datasets  string
 	}
 	err := tx.Raw(`WITH path AS (SELECT ST_SetSRID(ST_GeomFromGeoJSON(?),4326) AS geom),
 		matched AS (
 			SELECT c.* FROM airspace_dataset_coverage c, path p
 			WHERE c.deleted_at IS NULL AND ST_Intersects(c.geom,p.geom)
 		), footprint AS (
-			SELECT ST_Union(geom) FILTER (WHERE fresh_until >= now()) AS fresh,
+			SELECT ST_Union(geom) FILTER (WHERE fresh_until > now()) AS fresh,
 				ST_Union(geom) AS all_coverage,
 				COALESCE(json_agg(json_build_object('source',source,'country',country,'freshUntil',fresh_until,
-				'boundaryAttribution',CASE WHEN country='NG' THEN 'geoBoundaries · GRID3 · CC BY 4.0' ELSE boundary_version END) ORDER BY source,country), '[]') AS datasets
+				'boundaryAttribution',`+coverageAttribution+`) ORDER BY source,country), '[]') AS datasets
 			FROM matched
 		)
 		SELECT COALESCE(ST_Covers(f.fresh,p.geom),false) AS covered,
-		COALESCE(ST_Covers(f.all_coverage,p.geom),false) AS stale, f.datasets
-		FROM footprint f, path p`, geometry).Row().Scan(&result.Covered, &result.Stale, &result.Datasets)
+		COALESCE(ST_Covers(f.all_coverage,p.geom),false) AS stale, f.datasets,
+		EXISTS (SELECT 1 FROM matched WHERE source=? AND fresh_until > now() AND ST_Covers(geom,p.geom)) AS published
+		FROM footprint f, path p`, geometry, ukSource).Row().Scan(&result.Covered, &result.Stale, &result.Datasets, &result.Published)
 	coverage := coverageFor(options, "unavailable")
 	if err != nil {
 		return coverage, err
 	}
 	if err := json.Unmarshal([]byte(result.Datasets), &coverage.Datasets); err != nil {
 		return coverage, err
+	}
+	if result.Published {
+		coverage.Unchecked = slices.DeleteFunc(coverage.Unchecked, func(check string) bool { return check == publishedAirspace })
 	}
 	switch {
 	case result.Covered:

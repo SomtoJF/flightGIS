@@ -64,7 +64,7 @@ func (h ChatHistory) LatestZones(ctx context.Context) (string, error) {
 	}
 	message := messages[0]
 	data, err := json.Marshal(map[string]any{
-		"messageId": message.IdExternal, "zones": message.Zones.Summaries(),
+		"messageId": message.IdExternal, "zones": zoneSummaries(message.Zones), "zoneCount": len(message.Zones),
 	})
 	return string(data), err
 }
@@ -135,10 +135,11 @@ func encodeHistoryResult(messages []model.Message, err error) (string, error) {
 			if err := json.Unmarshal(data, &fields); err != nil {
 				return "", err
 			}
-			fields["zones"], err = json.Marshal(zones.Summaries())
+			fields["zones"], err = json.Marshal(zoneSummaries(zones))
 			if err != nil {
 				return "", err
 			}
+			fields["zoneCount"] = json.RawMessage(fmt.Sprint(len(zones)))
 			data, err = json.Marshal(fields)
 			if err != nil {
 				return "", err

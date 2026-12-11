@@ -39,11 +39,11 @@ func TestImportedNigeriaRoutes(t *testing.T) {
 	clearStart, clearEnd := location("Clear start", 7.90, 9.05), location("Clear destination", 8.00, 9.05)
 	testAvoid := AvoidArea{
 		ID: "park", Location: model.Location{LocationName: "Selected park", Attribution: "Geoapify",
-			Coordinates: model.Coordinates{Lng: -.1, Lat: 51.5}},
-		Geometry: json.RawMessage(`{"type":"Polygon","coordinates":[[[-0.12,51.49],[-0.08,51.49],[-0.08,51.51],[-0.12,51.51],[-0.12,51.49]]]}`),
+			Coordinates: model.Coordinates{Lng: 2.3, Lat: 48.85}},
+		Geometry: json.RawMessage(`{"type":"Polygon","coordinates":[[[2.28,48.84],[2.32,48.84],[2.32,48.86],[2.28,48.86],[2.28,48.84]]]}`),
 	}
 	barrier := testAvoid
-	barrier.Geometry = json.RawMessage(`{"type":"Polygon","coordinates":[[[-0.12,50.9],[-0.08,50.9],[-0.08,52.1],[-0.12,52.1],[-0.12,50.9]]]}`)
+	barrier.Geometry = json.RawMessage(`{"type":"Polygon","coordinates":[[[2.28,48.25],[2.32,48.25],[2.32,49.45],[2.28,49.45],[2.28,48.25]]]}`)
 	for _, tc := range []struct {
 		name, status, coverage string
 		points                 []RequiredPoint
@@ -57,9 +57,9 @@ func TestImportedNigeriaRoutes(t *testing.T) {
 		{name: "conflict", status: "conflict", coverage: "covered", points: []RequiredPoint{location("Airport center", 7.26317, 9.00679), end}},
 		{name: "extra clearance", status: "conflict", coverage: "covered", points: []RequiredPoint{start, end}, options: model.RouteOptions{ExtraClearanceMeters: 6500}},
 		{name: "cross-border", status: "draft_with_gaps", coverage: "partial", points: []RequiredPoint{location("Benin", 2.58, 7.10), location("Nigeria", 3.02, 7.10)}},
-		{name: "outside catalog", status: "preview", coverage: "unavailable", points: []RequiredPoint{location("London west", -0.15, 51.5), location("London east", -0.05, 51.5)}},
-		{name: "avoid outside catalog", status: "draft_with_gaps", coverage: "unavailable", points: []RequiredPoint{location("London west", -0.15, 51.5), location("London east", -0.05, 51.5)}, avoid: []AvoidArea{testAvoid}, detour: true},
-		{name: "search limit", status: "search_limit", coverage: "unavailable", points: []RequiredPoint{location("London west", -0.15, 51.5), location("London east", -0.05, 51.5)}, avoid: []AvoidArea{barrier}},
+		{name: "outside catalog", status: "preview", coverage: "unavailable", points: []RequiredPoint{location("Paris west", 2.25, 48.85), location("Paris east", 2.35, 48.85)}},
+		{name: "avoid outside catalog", status: "draft_with_gaps", coverage: "unavailable", points: []RequiredPoint{location("Paris west", 2.25, 48.85), location("Paris east", 2.35, 48.85)}, avoid: []AvoidArea{testAvoid}, detour: true},
+		{name: "search limit", status: "search_limit", coverage: "unavailable", points: []RequiredPoint{location("Paris west", 2.25, 48.85), location("Paris east", 2.35, 48.85)}, avoid: []AvoidArea{barrier}},
 		{name: "clearance detour", status: "draft", coverage: "covered", points: []RequiredPoint{start, end}, options: model.RouteOptions{ExtraClearanceMeters: 600}, detour: true},
 		{name: "explicit preview", status: "preview", coverage: "unchecked", points: []RequiredPoint{start, end}, options: model.RouteOptions{Preview: true}},
 		{name: "unsupported profile", status: "preview", coverage: "unchecked", points: []RequiredPoint{start, end}, options: model.RouteOptions{Profile: "commercial"}},

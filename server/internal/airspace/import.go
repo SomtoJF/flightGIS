@@ -75,7 +75,7 @@ func Import(ctx context.Context, db *gorm.DB, snapshot Snapshot) (ImportReport, 
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", airportSource).Error; err != nil {
 			return err
 		}
-		if err := saveCoverage(tx, snapshot, report, geometry); err != nil {
+		if err := saveCoverage(tx, airportSource, snapshot, report, geometry); err != nil {
 			return err
 		}
 		if err := reconcileAirports(tx, snapshot.Country, records); err != nil {
@@ -158,7 +158,7 @@ func validAirportKind(kind string) bool {
 	return false
 }
 
-func saveCoverage(tx *gorm.DB, s Snapshot, r ImportReport, geometry json.RawMessage) error {
+func saveCoverage(tx *gorm.DB, source string, s Snapshot, r ImportReport, geometry json.RawMessage) error {
 	var valid bool
 	if err := tx.Raw(`SELECT ST_IsValid(g) AND NOT ST_IsEmpty(g)
 		AND ST_CoveredBy(ST_Envelope(g), ST_MakeEnvelope(-180,-90,180,90,4326))
@@ -178,7 +178,7 @@ func saveCoverage(tx *gorm.DB, s Snapshot, r ImportReport, geometry json.RawMess
 		boundary_retrieved_at=excluded.boundary_retrieved_at, fresh_until=excluded.fresh_until,
 		record_count=excluded.record_count, heliport_count=excluded.heliport_count, closed_count=excluded.closed_count,
 		zone_count=excluded.zone_count, geom=excluded.geom, deleted_at=NULL`,
-		airportSource, s.Country, r.CSVSHA256, s.CSVVersion, s.CSVRetrieved, r.BoundarySHA256, s.BoundaryVersion,
+		source, s.Country, r.CSVSHA256, s.CSVVersion, s.CSVRetrieved, r.BoundarySHA256, s.BoundaryVersion,
 		s.BoundaryRetrieved, r.FreshUntil, r.Records, r.Heliports, r.Closed, r.Zones, string(geometry)).Error
 }
 

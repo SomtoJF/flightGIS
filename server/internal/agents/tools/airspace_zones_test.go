@@ -49,6 +49,9 @@ func TestAirspaceZonePlaceResolution(t *testing.T) {
 		{"boundary", `{"place":"Named area"}`, "", 0},
 		{"radius", `{"place":"Point only","radiusMeters":1000}`, "", 0},
 		{"country", `{"place":"Nigeria"}`, "", 0},
+		{"UK", `{"place":"UK"}`, "", 0},
+		{"United Kingdom", `{"place":"United Kingdom"}`, "", 0},
+		{"GB", `{"place":"GB"}`, "", 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			raw, handled, err := tool.Call(t.Context(), types.ToolCall{Name: airspaceZonesTool, Arguments: test.args})

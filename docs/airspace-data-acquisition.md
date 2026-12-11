@@ -1,5 +1,7 @@
 # Airspace data acquisition
 
+This runbook covers [Nigeria airport buffers](#source-inventory) and [UK published drone restrictions](#uk-source-inventory).
+
 FlightGIS uses a Nigerian airport and heliport catalog for recreational route drafts. It models a 10 km horizontal buffer around each active site and defaults to a ground-to-400 ft AGL check. Published restricted airspace, temporary restrictions, terrain, and weather remain unchecked. The geoBoundaries footprint describes the geographic scope of the airport catalog. Airport buffers can extend across that footprint.
 
 ## Source inventory
@@ -101,3 +103,93 @@ UNION ALL
 SELECT 'coverage', count(*), md5(string_agg(id_external::text, ',' ORDER BY country))
 FROM airspace_dataset_coverage WHERE source = 'OurAirports' AND country = 'NG' AND deleted_at IS NULL;
 ```
+
+## UK source inventory
+
+- **NATS AIS.** The UK UAS Flight Restrictions dataset publishes permanent restrictions from UK AIP ENR 5.1. FlightGIS loads the AIXM 5.1 XML and uses its published boundaries, altitude references, and activation metadata. NATS publishes the dataset every 28 days. Temporary restrictions are published through NOTAMs or AIP Supplements. [Digital downloads](https://nats-uk.ead-it.com/cms-nats/opencms/en/Publications/digital-datasets/) · [Restriction guidance](https://nats-uk.ead-it.com/cms-nats/opencms/en/uas-restriction-zones)
+- **Reuse.** NATS terms permit incorporating content into a value-added service subject to their conditions and restrict redistribution of original AIS products. Keep the source archives in the local, Git-ignored snapshot directory or equivalent private release storage. FlightGIS serves converted polygons with NATS AIS attribution. [NATS AIS terms](https://nats-uk.ead-it.com/cms-nats/opencms/en/agb/)
+- **geoBoundaries.** Coverage uses the pinned 2021 UK ADM0 land boundary, `GBR-ADM0-16061897`. Credit geoBoundaries and Eurostat under CC BY 4.0. The importer retains every NATS polygon, including restrictions that extend beyond this coverage footprint. A route over water or outside the land footprint can report partial or unavailable coverage. [UK ADM0 metadata](https://www.geoboundaries.org/api/current/gbOpen/GBR/ADM0/) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+The importer samples arcs and circles for PostGIS and joins them to published endpoints. It clips referenced coastline curves to the adjoining anchors. Route drafts conservatively avoid potentially applicable restrictions when altitude or activation is unresolved. Terrain, pressure corrections, live activation, and temporary restrictions are outside this snapshot check. The KML archive is retained for visual comparison.
+
+## UK local load on December 10, 2026
+
+Run the download commands from the repository root.
+
+```sh
+snapshot=server/airspace-snapshots/2026-12-10-uk
+nats=https://nats-uk.ead-it.com/cms-nats/export/sites/default/en/Publications/digital-datasets/UAS_AREA_1
+boundary=https://www.geoboundaries.org/data/snapshots/1c423398df24ddf6e730b116567d2181c9782778d0459c3f3b76ca2f9f12b6bc/gbOpen/GBR/ADM0
+mkdir -p "$snapshot"
+curl -fsSL "$nats/EG_UAS_FR_DS_AREA1_FULL_20261126_XML_CORR1.zip" -o "$snapshot/EG_UAS_FR_DS_AREA1_FULL_20261126_XML_CORR1.zip"
+curl -fsSL "$nats/EG_UAS_FR_DS_AREA1_FULL_20261126_KML_CORR1.zip" -o "$snapshot/EG_UAS_FR_DS_AREA1_FULL_20261126_KML_CORR1.zip"
+curl -fsSL https://www.geoboundaries.org/api/current/gbOpen/GBR/ADM0/ -o "$snapshot/GBR-ADM0.json"
+curl -fsSL "$boundary/geoBoundaries-GBR-ADM0.geojson" -o "$snapshot/geoBoundaries-GBR-ADM0.geojson"
+```
+
+Set `DATABASE_URL` to local FlightGIS. This database already had PostGIS and the airspace tables. Use `go run ./cmd/migrate up` from `server` when setting up a fresh database. Run the importer from `server`.
+
+```sh
+snapshot=airspace-snapshots/2026-12-10-uk
+
+import_uk_snapshot() {
+  go run ./cmd/import-uk-airspace \
+    -aixm "$snapshot/EG_UAS_FR_DS_AREA1_FULL_20261126_XML_CORR1.zip" \
+    -coverage "$snapshot/geoBoundaries-GBR-ADM0.geojson" \
+    -coverage-version GBR-ADM0-16061897@1c423398df24ddf6e730b116567d2181c9782778d0459c3f3b76ca2f9f12b6bc \
+    -effective 2026-11-26 \
+    -fresh-until 2026-12-24 \
+    -retrieved 2026-12-10 \
+    -coverage-retrieved 2026-12-10 "$@"
+}
+
+import_uk_snapshot -dry-run
+import_uk_snapshot
+import_uk_snapshot
+```
+
+- AIXM ZIP SHA-256 `3a6c1859aff8b387df004fd4d9fcef3195c1ab2733c2fef3687a402061fa1ef5`. The XML matched its publisher SHA-256 `67dbc8446ee5cf6acbb1702b572a6f039f1840a787a0839288231cf439736bed`.
+- KML ZIP SHA-256 `fb0cc9953d3d308e45de1197a45de9fe067085d1e9f74fc7c2629d4d0c3c39a8`. The KMZ matched its publisher checksum. UK coverage GeoJSON SHA-256 `d6489e2a3bed819dd2eec9efeb333c3651244b71a3f55b7bd05bb44115f75135`.
+- The dry run, initial load, and repeat import each reported 1,069 source records and 1,069 valid WGS84 keep-out geometries. Source categories were 848 restricted, 219 danger, and 2 prohibited. Coverage becomes stale at 00:00 UTC on December 24, 2026.
+- A test archive with an unsupported geometry operation in the last record and a matching internal checksum failed after processing the preceding records. The repeat import and failed load preserved these fingerprints: source UUIDs `f033166332024718554edca87cb9f75b`, zone UUIDs and geometries `a57971410cb29c88f0ba1ea5b8e50c66`, and coverage UUID and geometry `1f9ec976d5caf3c898e34a71ba359dcd`.
+- The local archives and source metadata are under `server/airspace-snapshots/2026-12-10-uk/`, which is ignored by Git.
+
+### UK acceptance and verification
+
+The Go suite passed with both catalogs, including a clear UK draft, a detour around a runway protection zone, conservative avoidance of a restriction with unresolved activation, stale coverage, and a cross-border route. A Chrome smoke test replayed the full local UK payload through the existing chat map and loaded all 1,069 polygons into Mapbox.
+
+Set `UK_AIRSPACE_TEST_DATABASE_URL` to a database with this snapshot and run `go test -count=1 ./internal/airspace -run TestImportedUKRoutes` from `server`. For regressions, also set `AIRSPACE_TEST_DATABASE_URL` and `CHAT_TEST_DATABASE_URL` and run `go test -count=1 ./...`.
+
+Use `psql "$DATABASE_URL" -v ON_ERROR_STOP=1` or the local container equivalent. The shared coverage table stores the AIXM XML hash and version in its legacy `csv_sha256` and `csv_version` columns.
+
+```sql
+SELECT csv_version, csv_sha256, boundary_version, boundary_sha256,
+       record_count, zone_count, fresh_until, ST_IsValid(geom), ST_SRID(geom)
+FROM airspace_dataset_coverage
+WHERE source = 'NATS AIS' AND country = 'GB' AND deleted_at IS NULL;
+
+SELECT r.kind, count(*) AS records,
+       count(z.id) AS active_zones,
+       count(*) FILTER (WHERE NOT ST_IsValid(z.geom) OR ST_SRID(z.geom) <> 4326) AS invalid_zones
+FROM airspace_source_records r
+LEFT JOIN airspace_keep_out_zones z ON z.source_record_id = r.id AND z.deleted_at IS NULL
+WHERE r.source = 'NATS AIS' AND r.country = 'GB' AND r.deleted_at IS NULL
+GROUP BY r.kind ORDER BY r.kind;
+
+SELECT 'coverage', md5(id_external::text || ST_AsEWKT(geom))
+FROM airspace_dataset_coverage WHERE source = 'NATS AIS' AND country = 'GB' AND deleted_at IS NULL
+UNION ALL
+SELECT 'records', md5(string_agg(id_external::text, ',' ORDER BY feature_id))
+FROM airspace_source_records WHERE source = 'NATS AIS' AND country = 'GB' AND deleted_at IS NULL
+UNION ALL
+SELECT 'zones', md5(string_agg(z.id_external::text || ST_AsEWKT(z.geom), ',' ORDER BY r.feature_id))
+FROM airspace_keep_out_zones z JOIN airspace_source_records r ON r.id = z.source_record_id
+WHERE r.source = 'NATS AIS' AND r.country = 'GB' AND z.deleted_at IS NULL AND r.deleted_at IS NULL;
+```
+
+### UK production refresh and rollback
+
+1. On each AIRAC cycle, archive the corrected current AIXM ZIP, boundary file, source URLs, release and retrieval dates, next effective date, and checksums. Verify PostGIS and migration status on the target database.
+2. Run the UK importer with `-dry-run` and compare counts, category changes, checksums, and the coverage date against the archived release. After the new release takes effect, run it again to publish atomically.
+3. Run the verification queries. Exercise a countrywide UK zone request, a clear route, and a detour with the new data before completing rollout.
+4. To restore a previous release, dry-run and reimport its archived files with their original dates and checksum. Verify fingerprints and freshness again. Restoring an expired snapshot preserves its stale status. On a first-load rollback, soft-delete the `NATS AIS`/`GB` source rows, related zones, and coverage row in one transaction. A subsequent import restores the same UUIDs.
