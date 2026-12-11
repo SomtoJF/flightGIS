@@ -94,7 +94,7 @@ func (t *WebSearchTurn) Call(ctx context.Context, provider types.AIPI, arguments
 	} else if json.Unmarshal([]byte(arguments), &input) == nil &&
 		strings.TrimSpace(input.SearchTerm) != "" && strings.TrimSpace(input.Query) != "" {
 		t.calls++
-		ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		result = t.lookup(ctx, provider, strings.TrimSpace(input.SearchTerm), strings.TrimSpace(input.Query))
 		for _, source := range result.Sources {
