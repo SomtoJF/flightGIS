@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/somtoJF/flightGIS/internal/agents/tools"
 	"github.com/somtoJF/flightGIS/internal/aipi/types"
@@ -79,5 +80,15 @@ func TestParseTurnSuggestions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWebSearchReservesFinalReplyTime(t *testing.T) {
+	agent := NewAgent(nil, "", tools.Geoapify{}, airspace.Planner{}).WithWebSearch(tools.NewWebSearch("test"))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	result, err := agent.callTool(ctx, nil, tools.ChatHistory{}, agent.search.NewTurn(), types.ToolCall{Name: tools.WebSearchTool, Arguments: `{"searchTerm":"club","query":"visitor rules"}`}, true)
+	if err != nil || ctx.Err() != nil || result != `{"status":"unavailable","answer":"","sources":[]}` {
+		t.Fatalf("late search: %s (%v)", result, err)
 	}
 }

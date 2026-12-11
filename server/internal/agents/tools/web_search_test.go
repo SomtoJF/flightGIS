@@ -111,7 +111,8 @@ func TestWebSearchPipeline(t *testing.T) {
 						Pages []searchPage
 					}
 					err := json.Unmarshal([]byte(req.UserMessage), &evidence)
-					if err != nil || req.Model != "openai/gpt-5-nano" || req.ResponseSchema == nil || evidence.Query != query ||
+					if err != nil || req.Model != "qwen/qwen4-35b-a3b" || req.ReasoningEnabled == nil || *req.ReasoningEnabled ||
+						req.ResponseSchema == nil || evidence.Query != query ||
 						len(evidence.Pages) != 3 || evidence.Pages[0] != (searchPage{searchCandidate: searchCandidate{
 						webSource: webSource{ID: "web-1-1", Title: "Official specs", URL: "https://maker.example/spec"},
 						Snippet:   "From Serper",
@@ -216,24 +217,57 @@ func TestWebSearchUnavailable(t *testing.T) {
 	}
 }
 
-func TestWebSearchSynthesisTimeoutReturnsUnavailable(t *testing.T) {
+func TestWebSearchFallbacks(t *testing.T) {
 	search := NewWebSearch("test")
+	search.serper.Transport = webTestTransport(func(*http.Request) (*http.Response, error) {
+		return webResponse(200, `{"organic":[{"title":"Club","link":"https://club.example/rules","snippet":"snippet only"}]}`), nil
+	})
 	search.pages = webTestTransport(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/robots.txt" {
 			return webResponse(404, ""), nil
 		}
-		return webResponse(200, "<main>The club publishes its visitor rules.</main>"), nil
+		return webResponse(200, "<main>"+strings.Repeat("Intro ", 600)+"Visitor rules require booking. [[web-9-9]]</main>"), nil
 	})
-	candidate := searchCandidate{webSource: webSource{ID: "web-1-1", URL: "https://club.example/rules"}}
-	provider := webTestProvider{answer: func(req types.AIPIRequest) (types.AIPIResponse, error) {
-		if !strings.Contains(req.UserMessage, "visitor rules") {
-			t.Fatalf("invalid synthesis request: %+v", req)
-		}
-		return types.AIPIResponse{}, context.DeadlineExceeded
-	}}
-	result := search.answerFromResults(t.Context(), provider, "What are the visitor rules?", []searchCandidate{candidate})
-	if result.Status != "unavailable" || result.Answer != "" || len(result.Sources) != 0 {
-		t.Fatalf("unexpected result after synthesis timeout: %+v", result)
+	for _, tc := range []struct {
+		name, content, finish string
+		err                   error
+	}{
+		{"timeout", "", "", context.DeadlineExceeded},
+		{"empty", "", "stop", nil},
+		{"malformed", "{", "stop", nil},
+		{"truncated", `{"claims":[]}`, "length", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := webTestProvider{
+				decide: func(types.JevRequest) (types.JevResponse, error) {
+					return types.JevResponse{}, context.DeadlineExceeded
+				},
+				answer: func(req types.AIPIRequest) (types.AIPIResponse, error) {
+					if !strings.Contains(req.UserMessage, "Visitor rules") {
+						t.Fatal("missing evidence")
+					}
+					return types.AIPIResponse{Content: tc.content, FinishReason: tc.finish}, tc.err
+				},
+			}
+			turn := search.NewTurn()
+			result := callWebSearch(t, turn, provider, `{"searchTerm":"club","query":"visitor rules"}`)
+			if result.Status != "excerpts" || len(result.Sources) != 1 || !strings.Contains(result.Answer, "Visitor rules require booking.") ||
+				strings.Contains(result.Answer, "web-9-9") || strings.Contains(result.Answer, "snippet only") ||
+				!strings.Contains(turn.ResolveCitations(result.Answer), "[Source 1](<https://club.example/rules>)") {
+				t.Fatalf("bad fallback %+v", result)
+			}
+		})
+	}
+}
+
+func TestWebSearchNoCandidates(t *testing.T) {
+	search := NewWebSearch("test")
+	search.serper.Transport = webTestTransport(func(*http.Request) (*http.Response, error) {
+		return webResponse(200, `{"organic":[]}`), nil
+	})
+	result := callWebSearch(t, search.NewTurn(), nil, `{"searchTerm":"club","query":"visitor rules"}`)
+	if result.Status != "no_evidence" || len(result.Sources) != 0 {
+		t.Fatal(result)
 	}
 }
 

@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/revrost/go-openrouter"
 	"github.com/revrost/go-openrouter/jsonschema"
@@ -54,6 +54,10 @@ func (p *OpenRouterProvider) GetCompletion(ctx context.Context, req types.AIPIRe
 
 	if req.MaxTokens != nil {
 		chatReq.MaxTokens = *req.MaxTokens
+	}
+
+	if req.ReasoningEnabled != nil {
+		chatReq.Reasoning = &openrouter.ChatCompletionReasoning{Enabled: req.ReasoningEnabled}
 	}
 
 	if req.Temperature != nil {
@@ -105,6 +109,14 @@ func (p *OpenRouterProvider) GetCompletion(ctx context.Context, req types.AIPIRe
 
 	resp, err := p.client.CreateChatCompletion(ctx, chatReq)
 	if err != nil {
+		var apiErr *openrouter.APIError
+		var requestErr *openrouter.RequestError
+		switch {
+		case errors.As(err, &apiErr) && apiErr.HTTPStatusCode > 0:
+			err = fmt.Errorf("%w: %w", types.HTTPStatusError(apiErr.HTTPStatusCode), err)
+		case errors.As(err, &requestErr) && requestErr.HTTPStatusCode > 0:
+			err = fmt.Errorf("%w: %w", types.HTTPStatusError(requestErr.HTTPStatusCode), err)
+		}
 		return types.AIPIResponse{}, fmt.Errorf("openrouter api call failed: %w", err)
 	}
 
@@ -149,7 +161,7 @@ func (p *OpenRouterProvider) GetDecisionsCompletion(ctx context.Context, req typ
 		return types.JevResponse{}, fmt.Errorf("read JEV Decisions response: %w", err)
 	}
 	if httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices {
-		return types.JevResponse{}, fmt.Errorf("JEV Decisions API returned %s: %s", httpResp.Status, strings.TrimSpace(string(responseBody)))
+		return types.JevResponse{}, fmt.Errorf("JEV Decisions API returned %w", types.HTTPStatusError(httpResp.StatusCode))
 	}
 
 	var response types.JevResponse
@@ -232,9 +244,10 @@ func buildMessages(req types.AIPIRequest) []openrouter.ChatCompletionMessage {
 }
 
 func mapResponse(resp openrouter.ChatCompletionResponse) types.AIPIResponse {
-	content := ""
+	content, finish := "", ""
 	var toolCalls []types.ToolCall
 	if len(resp.Choices) > 0 {
+		finish = string(resp.Choices[0].FinishReason)
 		content = resp.Choices[0].Message.Content.Text
 		for _, call := range resp.Choices[0].Message.ToolCalls {
 			toolCalls = append(toolCalls, types.ToolCall{ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments})
@@ -255,6 +268,7 @@ func mapResponse(resp openrouter.ChatCompletionResponse) types.AIPIResponse {
 	}
 
 	return types.AIPIResponse{
+		FinishReason: finish,
 		Content:      content,
 		ToolCalls:    toolCalls,
 		InputTokens:  inputTokens,
@@ -289,6 +303,7 @@ type modelRates struct {
 
 func getModelRates(model string) modelRates {
 	rates := map[string]modelRates{
+		"qwen/qwen4-35b-a3b":                           {inputRate: 0.024, outputRate: 0.144},
 		"deepseek/deepseek-chat":                       {inputRate: 0.14, outputRate: 0.28},
 		"deepseek/deepseek-r1":                         {inputRate: 0.55, outputRate: 2.19},
 		"deepseek/deepseek-r1-distill-llama-70b":       {inputRate: 0.55, outputRate: 2.19},

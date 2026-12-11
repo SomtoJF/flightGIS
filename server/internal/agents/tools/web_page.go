@@ -163,7 +163,7 @@ func checkPageRobots(ctx context.Context, client *http.Client, target *url.URL) 
 }
 
 func scrapePage(ctx context.Context, transport http.RoundTripper, link string) string {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	target, err := pageURL(link)
 	if err != nil {

@@ -1,6 +1,14 @@
 package types
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
+
+// HTTPStatusError exposes the status without including provider response bodies.
+type HTTPStatusError int
+
+func (s HTTPStatusError) Error() string { return fmt.Sprintf("HTTP %d", int(s)) }
 
 type AIPIRequest struct {
 	SystemMessage string    `json:"system_message"`
@@ -9,6 +17,7 @@ type AIPIRequest struct {
 	Model         string    `json:"model"`
 	// ImageUrl can either be a url or a base64 encoded image
 	ImageUrl                   *string  `json:"image_url,omitempty"`
+	ReasoningEnabled           *bool    `json:"reasoning_enabled,omitempty"`
 	MaxTokens                  *int     `json:"max_tokens,omitempty"`
 	ResponseSchema             any      `json:"response_schema,omitempty"`
 	Temperature                *float64 `json:"temperature,omitempty"`
@@ -44,6 +53,7 @@ type ToolCall struct {
 }
 
 type AIPIResponse struct {
+	FinishReason string     `json:"finish_reason,omitempty"`
 	Content      string     `json:"content"`
 	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
 	InputTokens  int        `json:"input_tokens,omitempty"`
