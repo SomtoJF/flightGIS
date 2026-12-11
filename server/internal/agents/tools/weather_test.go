@@ -92,3 +92,55 @@ func TestWeatherRouteInputPersistence(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitPreviewReplacesSavedWeatherMode(t *testing.T) {
+	saved := model.RouteOptions{WeatherAware: true, DepartureAt: "2026-12-12T07:00:00+01:00"}
+	preview, err := updateOptions(saved, `{"preview":true}`)
+	if err != nil || !preview.Preview || preview.WeatherAware || preview.DepartureAt != saved.DepartureAt {
+		t.Fatalf("unexpected preview: %+v (%v)", preview, err)
+	}
+}
+
+func TestWeatherRouteReplacesSavedPreview(t *testing.T) {
+	provider := fixtureForecast(func(_ context.Context, points []model.Coordinates, start, end time.Time) ([]weather.Forecast, error) {
+		forecasts := make([]weather.Forecast, len(points))
+		for i, point := range points {
+			forecasts[i].GridCenter = point
+			for at := start; !at.After(end); at = at.Add(time.Hour) {
+				forecasts[i].Hours = append(forecasts[i].Hours, model.WeatherHour{Hour: at})
+			}
+		}
+		return forecasts, nil
+	})
+	altitude, speed, limit := 400.0, 6.0, 10.7
+	state := RouteState{
+		Start: RouteEndpoint{Resolved: &model.Location{Coordinates: model.Coordinates{Lng: 3.3, Lat: 6.5}}},
+		End:   RouteEndpoint{Resolved: &model.Location{Coordinates: model.Coordinates{Lng: 3.4, Lat: 6.5}}},
+		Options: model.RouteOptions{
+			Preview: true, AircraftModel: "DJI Mini 4 Pro", DepartureAt: "2026-12-12T07:00:00+01:00",
+			AltitudeFt: &altitude, CruiseAirspeedMps: &speed, MaxWindSpeedMps: &limit,
+		},
+	}
+	for _, tc := range []struct {
+		name, args   string
+		savedWeather bool
+	}{
+		{"explicit weather", `{"weatherAware":true}`, false},
+		{"implicit weather", `{"cruiseAirspeedMps":6}`, false},
+		{"conflicting flags", `{"preview":true,"weatherAware":true}`, false},
+		{"retry saved conflict", `{}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state.Options.WeatherAware = tc.savedWeather
+			tools := NewRouteTools(Geoapify{}, state).WithPlanner(airspace.Planner{Weather: provider})
+			got := tools.compute(t.Context(), tc.args)
+			route, ok := got.(*model.FlightRoute)
+			if !ok || route.Weather == nil || route.Weather.Status != "checked" || route.Weather.ArrivalAt == nil {
+				t.Fatalf("expected weather-aware ETA, got %+v", got)
+			}
+			if tools.Turn.Metadata == nil || tools.Turn.Metadata.Options == nil || tools.Turn.Metadata.Options.Preview {
+				t.Fatal("preview reset was not persisted")
+			}
+		})
+	}
+}

@@ -35,9 +35,6 @@ func updateOptions(previous model.RouteOptions, arguments string) (model.RouteOp
 	if flags.Profile != nil {
 		next.Profile = strings.ToLower(strings.TrimSpace(*flags.Profile))
 	}
-	if flags.Preview != nil {
-		next.Preview = *flags.Preview
-	}
 	if flags.Altitude != nil || flags.Ceiling != nil {
 		next.AltitudeFt, next.CeilingFt = nil, nil
 		if !setAltitude(flags.Altitude, &next.AltitudeFt) || !setAltitude(flags.Ceiling, &next.CeilingFt) ||
@@ -76,6 +73,17 @@ func updateOptions(previous model.RouteOptions, arguments string) (model.RouteOp
 	}
 	if flags.WeatherAware != nil {
 		next.WeatherAware = *flags.WeatherAware
+	}
+	// An explicit preview replaces inherited weather mode. Weather requests
+	// also repair saved routes where both flags were set.
+	if flags.Preview != nil {
+		next.Preview = *flags.Preview
+		if next.Preview && flags.WeatherAware == nil {
+			next.WeatherAware = false
+		}
+	}
+	if next.WeatherAware {
+		next.Preview = false
 	}
 	return next, nil
 }
