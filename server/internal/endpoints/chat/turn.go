@@ -78,8 +78,12 @@ func (e *Endpoint) reply(ctx context.Context, userID uint, chatID uuid.UUID, req
 }
 
 func assistantMessage(chatID uint, turn chatagent.Turn) model.Message {
+	reply := turn.Reply
+	if turn.FlightRoute != nil {
+		reply = "**" + tripVerdict(turn.FlightRoute) + "**\n\n" + reply
+	}
 	return model.Message{
-		ChatID: chatID, MessageText: turn.Reply, Suggestions: turn.Suggestions,
+		ChatID: chatID, MessageText: reply, Suggestions: turn.Suggestions,
 		EndpointChoices: turn.EndpointChoices,
 		FlightRoute:     turn.FlightRoute, RouteMetadata: turn.Metadata,
 		Zones: turn.Zones,

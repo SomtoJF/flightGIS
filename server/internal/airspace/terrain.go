@@ -77,7 +77,9 @@ func (c *terrainCheck) read(a, b point) terrainRead {
 		return terrainRead{err: errTerrainLimit}
 	}
 	extrema, err := c.source.Extrema(c.ctx, key.a, key.b, terrainHalfWidth)
-	if err != nil {
+	if c.ctx.Err() != nil {
+		err = errTerrainLimit
+	} else if err != nil {
 		err = errTerrainGap
 	}
 	read := terrainRead{extrema, err}

@@ -152,6 +152,9 @@ func TestRouteApprovalReplay(t *testing.T) {
 				preview.FlightRoute == nil || !slices.Equal(preview.FlightRoute.Geometry.Coordinates, [][2]float64{{3.38, 6.52}, {3.4, 6.45}}) {
 				t.Fatalf("unexpected approval or route: %+v %+v", user, preview)
 			}
+			if !strings.HasPrefix(preview.MessageText, "**Direct preview only because full route checks are incomplete.**\n\n") {
+				t.Fatalf("route reply is missing its bold verdict: %q", preview.MessageText)
+			}
 			if scenario == "both ambiguous" && (len(user.EndpointAnswers) != 2 || user.EndpointAnswers[1].Location != park) {
 				t.Fatalf("destination approval missing: %+v", user)
 			}
@@ -161,6 +164,7 @@ func TestRouteApprovalReplay(t *testing.T) {
 			reconnected := dialChat(t, socketURL, client, testOrigin, 101)
 			saved := readEvent(t, reconnected, "history").History.Messages
 			if len(saved) != wantMessages || !reflect.DeepEqual(saved[len(saved)-1].FlightRoute, preview.FlightRoute) ||
+				saved[len(saved)-1].MessageText != preview.MessageText ||
 				!slices.Equal(saved[len(saved)-2].EndpointAnswers, user.EndpointAnswers) || saved[1].EndpointChoices[0].Choices[0] != theatre {
 				t.Fatalf("unexpected replay: %+v", saved)
 			}

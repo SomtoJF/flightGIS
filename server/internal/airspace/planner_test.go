@@ -8,11 +8,85 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/somtoJF/flightGIS/internal/model"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+func TestUKRouteZoneAltitude(t *testing.T) {
+	for _, tc := range []struct {
+		name, reference string
+		floor, high     float64
+		blocks          bool
+	}{
+		{"FL500 above an AGL draft", "STD", 50_000, 400, false},
+		{"higher AGL request", "STD", 50_000, 401, true},
+		{"lower flight level", "STD", 5_000, 400, true},
+		{"unresolved vertical reference", "", 50_000, 400, true},
+		{"surface restriction", "SFC", 0, 400, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := storedRouteZone{Source: ukSource, FloorReference: tc.reference, Floor: tc.floor}
+			if applies, unresolved := routeZoneAltitude(row, tc.high, tc.high); applies != tc.blocks || unresolved != tc.blocks {
+				t.Fatalf("applies %t, unresolved %t, want both %t", applies, unresolved, tc.blocks)
+			}
+		})
+	}
+}
+
+func TestUKWaypointDraftWithPostGIS(t *testing.T) {
+	dsn := os.Getenv("UK_OBSTACLE_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("UK PostGIS snapshot required")
+	}
+	db, err := gorm.Open(postgres.Open(dsn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
+	request := terrainRequest(point{-1.9767331, 53.3060573}, point{-1.9216903, 53.0020368}, point{-3.8435428, 52.9137669})
+	request.Options = weatherOptions(time.Date(2026, 12, 13, 9, 21, 19, 0, time.UTC))
+	*request.Options.AltitudeFt, *request.Options.CruiseAirspeedMps, *request.Options.MaxWindSpeedMps = 400, 16, 10
+	for _, tc := range []struct {
+		name, terrainStatus, weatherStatus string
+		terrain                            TerrainSource
+		gust                               float64
+	}{
+		{"complete terrain and calm winds", "checked", "checked", patchedTerrain(), 0},
+		{"missing terrain and departure gusts", "coverage_gap", "conflict", unavailableDEM{}, 12.8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forecast := forecastFixture(func(model.Coordinates, time.Time) *model.WeatherHour {
+				return &model.WeatherHour{Gust10mMps: tc.gust}
+			})
+			route, err := (Planner{DB: db, Terrain: tc.terrain, Weather: forecast}).Compute(t.Context(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			verifySavedPath(t, route.Geometry.Coordinates, request.Points, route.DistanceMeters)
+			verifyEffectiveZones(t, db, route.Geometry.Coordinates, route.KeepOutZones)
+			if !slices.ContainsFunc(route.KeepOutZones, func(z model.KeepOutZone) bool { return z.Name == "UPPER HULME" && z.DirectBlocker }) ||
+				slices.ContainsFunc(route.KeepOutZones, func(z model.KeepOutZone) bool { return z.Name == "RPAS CORRIDOR" }) {
+				t.Fatal("expected a detour around Upper Hulme with FL500 corridors excluded")
+			}
+			if route.Terrain == nil || route.Terrain.Status != tc.terrainStatus || route.Weather == nil || route.Weather.Status != tc.weatherStatus {
+				t.Fatalf("terrain or weather status mismatch: terrain=%+v weather=%+v", route.Terrain, route.Weather)
+			}
+			if tc.gust > 0 && (route.Status != "draft_with_gaps" || route.Weather.ArrivalAt != nil || !strings.Contains(route.Weather.Detail, "12.8 m/s")) {
+				t.Fatalf("expected a retained draft with explicit wind conflict: %s, %+v", route.Status, route.Weather)
+			}
+			if tc.gust == 0 && route.Weather.ArrivalAt == nil {
+				t.Fatal("expected an ETA with the calm weather fixture")
+			}
+		})
+	}
+}
 
 func TestImportedNigeriaRoutes(t *testing.T) {
 	dsn := os.Getenv("AIRSPACE_TEST_DATABASE_URL")

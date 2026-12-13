@@ -3,6 +3,7 @@ package airspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"sort"
@@ -266,6 +267,21 @@ func (g *weatherGrid) evaluate(path []point, departure time.Time, trace *weather
 	return at, nil
 }
 
+func (g *weatherGrid) departureWindConflict(start point, departure time.Time) string {
+	key := samplingCell(start)
+	box := samplingBounds(key)
+	// At a cell boundary, different departure headings can sample different winds.
+	if start[0] <= box[0] || start[0] >= box[2] || start[1] <= box[1] || start[1] >= box[3] {
+		return ""
+	}
+	hour, err := g.sample(key, departure)
+	if err != nil || weather.PeakWind(hour) <= *g.options.MaxWindSpeedMps {
+		return ""
+	}
+	return fmt.Sprintf("Draft found, but forecast peak wind near the start at departure is %.1f m/s, above the %.1f m/s limit.",
+		weather.PeakWind(hour), *g.options.MaxWindSpeedMps)
+}
+
 func (g *weatherGrid) saveTrace(result *model.RouteWeather, traces ...*weatherTrace) {
 	hours := make(map[time.Time]bool)
 	cells := make(map[cell]bool)
@@ -330,15 +346,21 @@ func (p Planner) applyWeather(ctx context.Context, request Request, baseline *mo
 	}
 
 	final, finalTrace := baseline, baselineTrace
-	if err != nil && !errors.Is(err, weather.ErrUnavailable) && !errors.Is(err, errWeatherSearchLimit) && airspaceChecked {
+	var departureConflict string
+	if errors.Is(err, errWeatherLimit) {
+		departureConflict = g.departureWindConflict(path[0], departure)
+	}
+	if departureConflict == "" && err != nil && !errors.Is(err, weather.ErrUnavailable) && !errors.Is(err, errWeatherSearchLimit) && airspaceChecked {
 		final, finalTrace, arrival, err = p.weatherDetour(ctx, request, zones, g, departure, err)
 	}
 	if err != nil {
 		g.saveTrace(result, baselineTrace)
 		if errors.Is(err, weather.ErrUnavailable) {
 			result.Status, result.Detail, result.RetryPrompt = "unavailable", "Weather unavailable. Airspace draft shown.", retryWeather
+		} else if departureConflict != "" {
+			result.Status, result.Detail = "conflict", departureConflict
 		} else {
-			result.Status, result.Detail = "conflict", "Weather conflict. No verified detour within search limits. "+err.Error()+"."
+			result.Status, result.Detail = "conflict", weatherConflictDetail(err)
 		}
 		if result.Status == "unavailable" {
 			baseline.Label += " · Weather unavailable"
@@ -365,4 +387,19 @@ func (p Planner) applyWeather(ctx context.Context, request Request, baseline *mo
 		final.Label = "Direct preview · airspace coverage unavailable."
 	}
 	return final, nil
+}
+
+func weatherConflictDetail(err error) string {
+	switch {
+	case errors.Is(err, errWeatherLimit):
+		return "Draft found, but the wind exceeds the requested limit and no detour was verified within the search limits."
+	case errors.Is(err, errWeatherSearchLimit):
+		return "Draft found, but the weather check reached its search limit."
+	case err.Error() == weather.CannotMaintainTrack:
+		return "Draft found, but crosswinds prevent maintaining the planned track and no detour was verified within the search limits."
+	case err.Error() == weather.NoForwardProgress:
+		return "Draft found, but the wind prevents forward progress and no detour was verified within the search limits."
+	default:
+		return "Draft found, but no route passed the weather check for this departure."
+	}
 }

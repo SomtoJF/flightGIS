@@ -97,7 +97,11 @@ func (p Planner) Compute(ctx context.Context, request Request) (*model.FlightRou
 		return result, nil
 	}
 
-	airspaceCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	airspaceBudget := 12 * time.Second
+	if request.Options.AltitudeFt != nil && p.Terrain != nil {
+		airspaceBudget = 20 * time.Second
+	}
+	airspaceCtx, cancel := context.WithTimeout(ctx, airspaceBudget)
 	defer cancel()
 	var result *model.FlightRoute
 	var zones []zone
@@ -278,6 +282,12 @@ func routeZoneAltitude(row storedRouteZone, low, high float64) (applies, unresol
 			return true, true
 		}
 		return row.Floor <= high && (row.Ceiling == nil || *row.Ceiling >= low), false
+	}
+	// For near-surface UK drafts, FL500 is far above even the highest terrain
+	// plus the AGL ceiling and plausible pressure and temperature corrections.
+	// Lower flight levels still need a local conversion.
+	if row.FloorReference == "STD" && row.Floor >= 50_000 && high <= model.DefaultRouteCeilingFt {
+		return false, false
 	}
 	floorKnown := row.FloorReference == "SFC" && row.Floor == 0
 	ceilingKnown := row.CeilingReference == "SFC" && row.Ceiling != nil

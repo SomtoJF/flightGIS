@@ -27,21 +27,47 @@ func (p Planner) planTerrain(ctx context.Context, tx *gorm.DB, request Request, 
 		return nil, errors.New("route points must include at least two distinct coordinates")
 	}
 
-	terrainCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	required := path
+	blocksDirect := len(relevant) > 0
+	var airspaceDraft *model.FlightRoute
+	altitude := request.Options.AltitudeFt
+	if tx != nil && blocksDirect && altitude != nil && *altitude >= request.Options.TerrainClearanceFt() {
+		draft, err := plan(tx, request, direct, zones)
+		if err != nil {
+			return nil, err
+		}
+		if len(draft.Geometry.Coordinates) >= 2 {
+			airspaceDraft = draft
+			path = draft.Geometry.Coordinates
+		}
+	}
+
+	terrainBudget := 8 * time.Second
+	if airspaceDraft != nil {
+		// Reading a long, already airspace-checked line can span several cold DEM tiles.
+		terrainBudget = 15 * time.Second
+	}
+	terrainCtx, cancel := context.WithTimeout(ctx, terrainBudget)
 	defer cancel()
 	check := newTerrainCheck(terrainCtx, p.Terrain, request.Options)
-	directTerrain := check.line(path)
-	finalTerrain := directTerrain
+	candidateTerrain := check.line(path)
+	if airspaceDraft != nil && candidateTerrain.err == nil && candidateTerrain.band.fits() {
+		if airspaceDraft.Status == "draft" {
+			airspaceDraft.Label = "Recreational draft · terrain and known keep-outs checked."
+		}
+		attachCheckedTerrain(airspaceDraft, check.profile(candidateTerrain, path[0], "checked", ""), nil)
+		return airspaceDraft, nil
+	}
+	finalTerrain := candidateTerrain
 	var err error
-	blocksDirect := len(relevant) > 0
 	switch {
-	case request.Options.AltitudeFt != nil && *request.Options.AltitudeFt < request.Options.TerrainClearanceFt():
-		return terrainFallback(tx, request, path, zones, relevant, check, directTerrain, "conflict",
+	case altitude != nil && *altitude < request.Options.TerrainClearanceFt():
+		return terrainFallback(tx, request, path, zones, relevant, check, candidateTerrain, "conflict",
 			"Fixed AGL altitude is below the minimum modeled terrain clearance.", false)
-	case errors.Is(directTerrain.err, errTerrainLimit):
-		err = directTerrain.err
-	case directTerrain.err != nil || !directTerrain.band.fits() || blocksDirect:
-		path, err = findTerrainDetour(check, path, zones)
+	case errors.Is(candidateTerrain.err, errTerrainLimit):
+		err = candidateTerrain.err
+	case candidateTerrain.err != nil || !candidateTerrain.band.fits() || blocksDirect:
+		path, err = findTerrainDetour(check, required, zones)
 		if err == nil {
 			finalTerrain = check.line(path)
 			err = finalTerrain.err
@@ -51,12 +77,15 @@ func (p Planner) planTerrain(ctx context.Context, tx *gorm.DB, request Request, 
 		}
 	}
 	if err != nil {
+		if airspaceDraft != nil {
+			return terrainUncheckedDraft(airspaceDraft, check, candidateTerrain), nil
+		}
 		status, detail := terrainFailure(err)
-		return terrainFallback(tx, request, direct, zones, relevant, check, directTerrain, status, detail, !blocksDirect)
+		return terrainFallback(tx, request, direct, zones, relevant, check, candidateTerrain, status, detail, !blocksDirect)
 	}
 	if tx == nil {
 		result := unavailable(path, request)
-		attachCheckedTerrain(result, check.profile(finalTerrain, path[0], "checked", ""), directTerrain.blockers)
+		attachCheckedTerrain(result, check.profile(finalTerrain, path[0], "checked", ""), candidateTerrain.blockers)
 		return result, nil
 	}
 	intersects, err := verifyRoute(tx, path, zones, relevant)
@@ -64,8 +93,11 @@ func (p Planner) planTerrain(ctx context.Context, tx *gorm.DB, request Request, 
 		return nil, err
 	}
 	if intersects {
+		if airspaceDraft != nil {
+			return terrainUncheckedDraft(airspaceDraft, check, candidateTerrain), nil
+		}
 		status, detail := terrainFailure(errTerrainLimit)
-		return terrainFallback(tx, request, direct, zones, relevant, check, directTerrain, status, detail, false)
+		return terrainFallback(tx, request, direct, zones, relevant, check, candidateTerrain, status, detail, false)
 	}
 
 	result, err := checkedResult(tx, path, path, request, zones, relevant, "draft",
@@ -73,8 +105,17 @@ func (p Planner) planTerrain(ctx context.Context, tx *gorm.DB, request Request, 
 	if err != nil {
 		return nil, err
 	}
-	attachCheckedTerrain(result, check.profile(finalTerrain, path[0], "checked", ""), directTerrain.blockers)
+	attachCheckedTerrain(result, check.profile(finalTerrain, path[0], "checked", ""), candidateTerrain.blockers)
 	return result, nil
+}
+
+func terrainUncheckedDraft(draft *model.FlightRoute, check *terrainCheck, terrain terrainLine) *model.FlightRoute {
+	status, detail := terrainFailure(terrain.err)
+	draft.Status = "draft_with_gaps"
+	draft.Label = "Recreational draft · known keep-outs checked · terrain unverified."
+	draft.Detail = detail
+	attachTerrain(draft, check.profile(terrain, draft.Geometry.Coordinates[0], status, detail), nil)
+	return draft
 }
 
 func attachCheckedTerrain(route *model.FlightRoute, profile *model.RouteTerrain, reasons []model.RouteDetourReason) {

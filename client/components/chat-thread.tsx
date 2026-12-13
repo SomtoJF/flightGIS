@@ -225,7 +225,10 @@ export default function ChatThread({
                 ) : null}
                 {message.flightRoute?.weather && (
                   <div className="mt-1 text-xs text-muted-foreground">
-                    {message.flightRoute.weather.detail && <p>{message.flightRoute.weather.detail}</p>}
+                    {message.flightRoute.weather.detail &&
+                      !message.messageText.startsWith(`**${message.flightRoute.weather.detail}**`) && (
+                        <p>{message.flightRoute.weather.detail}</p>
+                      )}
                     {message.flightRoute.weather.arrivalAt && (
                       <p>Estimated arrival · {message.flightRoute.weather.arrivalAt.replace("T", " ").replace("Z", " UTC")}</p>
                     )}
