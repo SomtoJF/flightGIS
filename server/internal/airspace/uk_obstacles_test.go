@@ -85,7 +85,8 @@ func TestImportedUKObstacleCoverage(t *testing.T) {
 		}
 		request := terrainRequest(direct...)
 		request.Options.ExtraClearanceMeters = 20
-		request.Options.AltitudeFt = new(180.0)
+		var clearanceAlt float64 = 180
+		request.Options.AltitudeFt = &clearanceAlt
 		result, err := (Planner{DB: tx, Terrain: patchedTerrain()}).Compute(t.Context(), request)
 		if err != nil {
 			return err
