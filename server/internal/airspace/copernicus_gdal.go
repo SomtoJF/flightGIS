@@ -61,7 +61,7 @@ func (t demTile) path() string {
 func absInt(n int) int { return max(n, -n) }
 
 var demConfig = godal.ConfigOption("GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR",
-	"GDAL_HTTP_CONNECTTIMEOUT=2", "GDAL_HTTP_TIMEOUT=5", "GDAL_HTTP_MAX_RETRY=0",
+	"GDAL_HTTP_CONNECTTIMEOUT=3", "GDAL_HTTP_TIMEOUT=10", "GDAL_HTTP_MAX_RETRY=1", "GDAL_HTTP_RETRY_DELAY=1",
 	"GDAL_CACHEMAX=32", "CPL_VSIL_CURL_CACHE_SIZE=16777216")
 
 func (d *copernicusDEM) Extrema(ctx context.Context, a, b [2]float64, halfWidthMeters float64) (TerrainExtrema, error) {

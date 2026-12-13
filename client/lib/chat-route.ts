@@ -79,7 +79,7 @@ export type RouteTerrainSample = {
 };
 
 export type RouteTerrain = {
-  status: "checked" | "conflict" | "coverage_gap" | "search_limit";
+  status: "checked" | "conflict" | "coverage_gap" | "search_limit" | "unavailable";
   coverage: "covered" | "gap" | "unchecked";
   source: string;
   detail?: string;

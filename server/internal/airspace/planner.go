@@ -99,7 +99,7 @@ func (p Planner) Compute(ctx context.Context, request Request) (*model.FlightRou
 
 	airspaceBudget := 12 * time.Second
 	if request.Options.AltitudeFt != nil && p.Terrain != nil {
-		airspaceBudget = 20 * time.Second
+		airspaceBudget = 30 * time.Second
 	}
 	airspaceCtx, cancel := context.WithTimeout(ctx, airspaceBudget)
 	defer cancel()

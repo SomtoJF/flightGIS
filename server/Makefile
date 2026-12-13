@@ -18,7 +18,8 @@ infra-down:
 	docker compose -f $(COMPOSE_FILE) down
 
 run:
-	CompileDaemon -build="go build -o flightGIS ./cmd" -command="./flightGIS"
+	@command -v pkg-config >/dev/null && pkg-config --exists gdal || { echo 'Install GDAL and pkg-config before running the elevation-enabled server.'; exit 1; }
+	CompileDaemon -build="env CGO_ENABLED=1 go build -tags gdal -o flightGIS ./cmd" -command="./flightGIS"
 
 migrate-up:
 	docker compose -f $(COMPOSE_FILE) up -d --wait postgres

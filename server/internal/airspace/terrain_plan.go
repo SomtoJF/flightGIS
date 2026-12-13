@@ -43,9 +43,9 @@ func (p Planner) planTerrain(ctx context.Context, tx *gorm.DB, request Request, 
 	}
 
 	terrainBudget := 8 * time.Second
-	if airspaceDraft != nil {
-		// Reading a long, already airspace-checked line can span several cold DEM tiles.
-		terrainBudget = 15 * time.Second
+	if altitude != nil {
+		// Long fixed-AGL drafts can span several cold DEM tiles.
+		terrainBudget = 25 * time.Second
 	}
 	terrainCtx, cancel := context.WithTimeout(ctx, terrainBudget)
 	defer cancel()
@@ -64,7 +64,7 @@ func (p Planner) planTerrain(ctx context.Context, tx *gorm.DB, request Request, 
 	case altitude != nil && *altitude < request.Options.TerrainClearanceFt():
 		return terrainFallback(tx, request, path, zones, relevant, check, candidateTerrain, "conflict",
 			"Fixed AGL altitude is below the minimum modeled terrain clearance.", false)
-	case errors.Is(candidateTerrain.err, errTerrainLimit):
+	case terrainCheckStopped(candidateTerrain.err):
 		err = candidateTerrain.err
 	case candidateTerrain.err != nil || !candidateTerrain.band.fits() || blocksDirect:
 		path, err = findTerrainDetour(check, required, zones)
@@ -127,6 +127,9 @@ func attachCheckedTerrain(route *model.FlightRoute, profile *model.RouteTerrain,
 }
 
 func terrainFailure(err error) (string, string) {
+	if errors.Is(err, errTerrainUnavailable) {
+		return "unavailable", "The elevation source is unavailable on this server."
+	}
 	if errors.Is(err, errTerrainGap) {
 		return "coverage_gap", "Missing elevation data prevented terrain verification."
 	}

@@ -59,7 +59,7 @@ func TestUKWaypointDraftWithPostGIS(t *testing.T) {
 		gust                               float64
 	}{
 		{"complete terrain and calm winds", "checked", "checked", patchedTerrain(), 0},
-		{"missing terrain and departure gusts", "coverage_gap", "conflict", unavailableDEM{}, 12.8},
+		{"unavailable terrain source and departure gusts", "unavailable", "conflict", unavailableDEM{}, 12.8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			forecast := forecastFixture(func(model.Coordinates, time.Time) *model.WeatherHour {

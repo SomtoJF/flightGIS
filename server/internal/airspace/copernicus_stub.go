@@ -2,4 +2,9 @@
 
 package airspace
 
-func NewCopernicusDEM() TerrainSource { return unavailableDEM{} }
+import "log/slog"
+
+func NewCopernicusDEM() TerrainSource {
+	slog.Warn("Elevation checks are disabled because this server was built without GDAL")
+	return unavailableDEM{}
+}

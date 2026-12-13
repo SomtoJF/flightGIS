@@ -83,7 +83,7 @@ NEXT_PUBLIC_API_URL=http://localhost:4000
 NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN=replace-with-your-public-token
 ```
 
-Start the API from the repository root. The migration command starts PostgreSQL with PostGIS and applies the schema.
+Install native GDAL with its headers and `pkg-config`, then start the API from the repository root. The migration command starts PostgreSQL with PostGIS and applies the schema.
 
 ```sh
 cd server
@@ -91,12 +91,10 @@ set -a
 . ./.env
 set +a
 make migrate-up
-go run ./cmd
+CGO_ENABLED=1 go run -tags gdal ./cmd
 ```
 
 To enable local airspace checks, follow the [snapshot import instructions](docs/airspace-data-acquisition.md) for Nigeria or the UK. Migrations alone leave the catalogs empty.
-
-To enable local elevation checks, install native GDAL with its headers and `pkg-config`, then run `go run -tags gdal ./cmd` from `server`.
 
 In a second terminal, start the client from the repository root.
 

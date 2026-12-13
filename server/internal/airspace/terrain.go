@@ -18,8 +18,9 @@ const (
 )
 
 var (
-	errTerrainGap   = errors.New("terrain coverage gap")
-	errTerrainLimit = errors.New("terrain search limit")
+	errTerrainGap         = errors.New("terrain coverage gap")
+	errTerrainLimit       = errors.New("terrain search limit")
+	errTerrainUnavailable = errors.New("terrain source unavailable")
 )
 
 type TerrainExtrema struct {
@@ -79,7 +80,7 @@ func (c *terrainCheck) read(a, b point) terrainRead {
 	extrema, err := c.source.Extrema(c.ctx, key.a, key.b, terrainHalfWidth)
 	if c.ctx.Err() != nil {
 		err = errTerrainLimit
-	} else if err != nil {
+	} else if err != nil && !errors.Is(err, errTerrainUnavailable) {
 		err = errTerrainGap
 	}
 	read := terrainRead{extrema, err}
@@ -168,7 +169,7 @@ func (c *terrainCheck) line(path []point) terrainLine {
 				if line.err == nil || errors.Is(piece.err, errTerrainLimit) {
 					line.err = piece.err
 				}
-				return !errors.Is(piece.err, errTerrainLimit)
+				return !terrainCheckStopped(piece.err)
 			}
 			low, high := piece.extrema.LowMeters*feetPerMeter, piece.extrema.HighMeters*feetPerMeter
 			sample.SurfaceMinFt, sample.SurfaceMaxFt = &low, &high
@@ -184,7 +185,7 @@ func (c *terrainCheck) line(path []point) terrainLine {
 			return true
 		})
 		distance += Haversine(a, b)
-		if errors.Is(line.err, errTerrainLimit) {
+		if terrainCheckStopped(line.err) {
 			break
 		}
 	}
@@ -195,6 +196,10 @@ func (c *terrainCheck) line(path []point) terrainLine {
 		}
 	}
 	return line
+}
+
+func terrainCheckStopped(err error) bool {
+	return errors.Is(err, errTerrainLimit) || errors.Is(err, errTerrainUnavailable)
 }
 
 func (c *terrainCheck) profile(line terrainLine, start point, status, detail string) *model.RouteTerrain {
@@ -254,5 +259,5 @@ func attachTerrain(route *model.FlightRoute, profile *model.RouteTerrain, reason
 type unavailableDEM struct{}
 
 func (unavailableDEM) Extrema(context.Context, [2]float64, [2]float64, float64) (TerrainExtrema, error) {
-	return TerrainExtrema{}, errTerrainGap
+	return TerrainExtrema{}, errTerrainUnavailable
 }

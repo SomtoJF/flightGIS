@@ -16,6 +16,8 @@ func tripVerdict(route *model.FlightRoute) string {
 
 	terrain := route.Terrain
 	switch {
+	case terrain != nil && terrain.Status == "unavailable":
+		return "Draft shown, but the elevation source is unavailable."
 	case terrain != nil && terrain.Status != "checked":
 		return "Draft shown, but terrain clearance remains unverified."
 	case route.Status == "preview":
@@ -36,6 +38,9 @@ func tripVerdict(route *model.FlightRoute) string {
 }
 
 func noRouteVerdict(route *model.FlightRoute) string {
+	if route.Terrain != nil && route.Terrain.Status == "unavailable" {
+		return "No draft verified because the elevation source is unavailable."
+	}
 	switch route.Status {
 	case "conflict":
 		if route.Terrain != nil && route.Terrain.Status == "conflict" {

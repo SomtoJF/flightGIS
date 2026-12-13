@@ -135,6 +135,7 @@ func TestTerrainCoverageAndSearchFailures(t *testing.T) {
 		status string
 		source TerrainSource
 	}{
+		{"unavailable", unavailableDEM{}},
 		{"coverage_gap", missing},
 		{"search_limit", wall},
 	} {
