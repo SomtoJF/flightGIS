@@ -2,7 +2,7 @@
 
 **[Open the live app](https://flight.somtochukwu.com)**
 
-Plan a drone flight in plain language, review the route on a map and see how forecast winds change your arrival time. FlightGIS combines an AI assistant with a route planner that checks known airspace restrictions and your aircraft’s wind limit.
+Plan a drone flight in plain language, review the route and elevation profile, and see how forecast winds change your arrival time. FlightGIS combines an AI assistant with a route planner that checks available airspace, terrain and weather data.
 
 ## Features
 
@@ -10,6 +10,8 @@ Plan a drone flight in plain language, review the route on a map and see how for
 | --- | --- |
 | AI route planning | Describe a trip, approve location matches on the map and add ordered waypoints. |
 | Airspace-aware routing | Route around known keep-out zones and custom exclusion areas, with extra clearance if needed. |
+| Terrain-aware routing | Set a minimum terrain clearance, review the elevation profile and see the tightest modeled clearance along the route. |
+| Coverage by location | Ask which terrain, airport and published keep-out zone datasets cover a named place or exact coordinates. |
 | Weather-aware routing | Sample hourly forecasts along the route and search for a detour when winds exceed your limit. |
 | Wind-adjusted ETA | See how wind speed and direction affect groundspeed, flight time and estimated arrival. |
 | Drone-specific planning | Look up an exact model using public manufacturer specifications and review the cited sources. |
@@ -35,14 +37,27 @@ For an 08:00 UTC departure on 12 December 2026, forecast winds stay below the 12
 
 Both captures replay the planner’s output with sample chat text, imported OurAirports zones and an Open-Meteo GFS forecast.
 
-## Airspace coverage
+## Airspace and terrain coverage
 
-Recreational drafts use the airspace snapshots loaded on the server. Check the coverage and unchecked items in each result. Direct previews skip airspace and weather checks.
+Airspace coverage depends on the snapshots loaded on the server. In chat, ask “What terrain, airport, and keep-out zone coverage do you have for Edinburgh?” to get separate results for that point, with catalog freshness dates where available. Route drafts report coverage along the route. Direct previews skip airspace, terrain and weather checks.
 
-- **Nigeria** — FlightGIS models 10 km buffers around active airports and heliports in the OurAirports catalog. Sites may be missing or outdated. The catalog excludes published prohibited, restricted and danger areas.
-- **United Kingdom** — NATS AIS supplies permanent UAS restrictions from UK AIP ENR 5.1. The planner conservatively avoids zones when altitude or activation is uncertain. Coverage can be partial over water.
+### Global
 
-Coverage boundaries come from geoBoundaries (GRID3 Nigeria and Eurostat, CC BY 4.0). Neither snapshot checks terrain, live activation or temporary restrictions such as NOTAMs. Route drafts do not grant flight clearance. See the [airspace data and import guide](docs/airspace-data-acquisition.md) for sources, attribution and limitations.
+- **Terrain.** Copernicus GLO-30, where tiles are available. The roughly 30 m surface model includes vegetation and buildings. [Copernicus dataset notes](https://copernicus-dem-30m.s3.amazonaws.com/readme.html)
+
+### Nigeria
+
+- **Airports and heliports.** The imported OurAirports catalog supplies active sites with 10 km buffers. Sites may be missing or outdated.
+- **Published keep-out zones.** No imported catalog.
+- **Tall structures.** No imported catalog.
+
+### United Kingdom
+
+- **Airports and heliports.** No imported OurAirports catalog.
+- **Published keep-out zones.** NATS AIS supplies permanent UAS restrictions from UK AIP ENR 5.1. The planner conservatively avoids zones when altitude or activation is uncertain. The imported footprint follows the UK land boundary, so coverage can be partial over water.
+- **Tall structures.** When the NATS ENR 5.4 Area 1 snapshot is loaded, the route planner can buffer reported obstacles at least 100 m above the surface. Route results report obstacle coverage separately. [UK CAA obstacle data](https://www.caa.co.uk/commercial-industry/airspace/event-and-obstacle-notification/distribution-of-obstacle-data/)
+
+Catalog coverage boundaries come from geoBoundaries (GRID3 Nigeria and Eurostat, CC BY 4.0). Live activation, temporary restrictions such as NOTAMs, and flight clearance remain unchecked. [Airspace data and import guide](docs/airspace-data-acquisition.md)
 
 ## Local setup
 
@@ -80,6 +95,8 @@ go run ./cmd
 ```
 
 To enable local airspace checks, follow the [snapshot import instructions](docs/airspace-data-acquisition.md) for Nigeria or the UK. Migrations alone leave the catalogs empty.
+
+To enable local elevation checks, install native GDAL with its headers and `pkg-config`, then run `go run -tags gdal ./cmd` from `server`.
 
 In a second terminal, start the client from the repository root.
 
