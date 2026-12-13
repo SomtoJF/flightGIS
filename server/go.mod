@@ -5,6 +5,7 @@ go 1.26.10
 require (
 	github.com/JohannesKaufmann/html-to-markdown v1.6.0
 	github.com/PuerkitoBio/goquery v1.11.0
+	github.com/airbusgeo/godal v0.0.18
 	github.com/coder/websocket v1.8.15
 	github.com/gin-contrib/cors v1.7.11
 	github.com/gin-gonic/gin v1.12.0

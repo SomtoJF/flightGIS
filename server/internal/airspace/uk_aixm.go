@@ -81,8 +81,16 @@ type aixmSurface struct {
 }
 
 type aixmPatch struct {
-	Exterior aixmRing   `xml:"exterior>Ring"`
-	Holes    []aixmRing `xml:"interior>Ring"`
+	Exterior aixmRings   `xml:"exterior"`
+	Holes    []aixmRings `xml:"interior"`
+}
+
+type aixmRings struct {
+	Curved aixmRing `xml:"Ring"`
+	Linear struct {
+		Positions    []aixmPosition `xml:"pos"`
+		PositionList aixmPosition   `xml:"posList"`
+	} `xml:"LinearRing"`
 }
 
 type aixmRing struct {
@@ -102,11 +110,13 @@ type aixmCurve struct {
 }
 
 type aixmSegment struct {
-	XMLName xml.Name
-	Points  []aixmPosition `xml:"pointProperty>Point>pos"`
-	Radius  aixmMeasure    `xml:"radius"`
-	Start   aixmMeasure    `xml:"startAngle"`
-	End     aixmMeasure    `xml:"endAngle"`
+	XMLName      xml.Name
+	Points       []aixmPosition `xml:"pointProperty>Point>pos"`
+	Positions    []aixmPosition `xml:"pos"`
+	PositionList aixmPosition   `xml:"posList"`
+	Radius       aixmMeasure    `xml:"radius"`
+	Start        aixmMeasure    `xml:"startAngle"`
+	End          aixmMeasure    `xml:"endAngle"`
 }
 
 type aixmPosition struct {
@@ -115,11 +125,14 @@ type aixmPosition struct {
 }
 
 func readNATSArchive(data []byte, effective string) ([]byte, error) {
+	return readNATSProduct(data, "EG_UAS_FR_DS_AREA1_FULL_"+effective)
+}
+
+func readNATSProduct(data []byte, stem string) ([]byte, error) {
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, err
 	}
-	stem := "EG_UAS_FR_DS_AREA1_FULL_" + effective
 	files := make(map[string]*zip.File)
 	for _, member := range archive.File {
 		name := path.Base(member.Name)

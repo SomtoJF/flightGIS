@@ -83,8 +83,8 @@ func queryZoneArea(tx *gorm.DB, area ZoneArea) (model.AirspaceZones, string, []m
 	var rows []struct{ ID, Name, Source, Geometry string }
 	err := tx.Raw(`SELECT z.id_external AS id, r.name, r.source, ST_AsGeoJSON(z.geom, 15) AS geometry
 		FROM airspace_keep_out_zones z JOIN airspace_source_records r ON r.id = z.source_record_id
-		WHERE z.deleted_at IS NULL AND r.deleted_at IS NULL AND `+where+`
-		ORDER BY r.name, z.id`, args...).Scan(&rows).Error
+		WHERE z.deleted_at IS NULL AND r.deleted_at IS NULL AND r.source <> ? AND `+where+`
+		ORDER BY r.name, z.id`, append([]any{obstacleSource}, args...)...).Scan(&rows).Error
 	if err != nil {
 		return nil, "", nil, nil, err
 	}
@@ -115,7 +115,7 @@ func catalogCoverage(tx *gorm.DB, country string) (string, []model.CoverageDatas
 	var datasets []model.CoverageDataset
 	if err := tx.Raw(`SELECT source, country, fresh_until,
 		`+coverageAttribution+` AS boundary_attribution
-		FROM airspace_dataset_coverage WHERE deleted_at IS NULL AND (? = '' OR country = ?) ORDER BY source, country`, country, country).Scan(&datasets).Error; err != nil {
+		FROM airspace_dataset_coverage WHERE deleted_at IS NULL AND source <> ? AND (? = '' OR country = ?) ORDER BY source, country`, obstacleSource, country, country).Scan(&datasets).Error; err != nil {
 		return "unavailable", nil, err
 	}
 	if len(datasets) == 0 {

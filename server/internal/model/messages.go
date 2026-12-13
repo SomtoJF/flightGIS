@@ -106,14 +106,17 @@ type LocationAnswer struct {
 }
 
 type FlightRoute struct {
-	Weather        *RouteWeather     `json:"weather,omitempty"`
-	Geometry       RouteLine         `json:"geometry,omitzero"`
-	DistanceMeters float64           `json:"distanceMeters"`
-	Label          string            `json:"label"`
-	Status         string            `json:"status,omitempty"`
-	Detail         string            `json:"detail,omitempty"`
-	KeepOutZones   []KeepOutZone     `json:"keepOutZones,omitempty"`
-	Coverage       *AirspaceCoverage `json:"coverage,omitempty"`
+	Terrain        *RouteTerrain       `json:"terrain,omitempty"`
+	Obstacles      *ObstacleCoverage   `json:"obstacles,omitempty"`
+	DetourReasons  []RouteDetourReason `json:"detourReasons,omitempty"`
+	Weather        *RouteWeather       `json:"weather,omitempty"`
+	Geometry       RouteLine           `json:"geometry,omitzero"`
+	DistanceMeters float64             `json:"distanceMeters"`
+	Label          string              `json:"label"`
+	Status         string              `json:"status,omitempty"`
+	Detail         string              `json:"detail,omitempty"`
+	KeepOutZones   []KeepOutZone       `json:"keepOutZones,omitempty"`
+	Coverage       *AirspaceCoverage   `json:"coverage,omitempty"`
 }
 
 type RouteLine struct {
@@ -162,12 +165,21 @@ func (zones AirspaceZones) Value() (driver.Value, error) {
 }
 
 type AirspaceCoverage struct {
-	Status        string            `json:"status"`
-	Datasets      []CoverageDataset `json:"datasets,omitempty"`
-	Unchecked     []string          `json:"unchecked"`
-	AltitudeCheck string            `json:"altitudeCheck"`
-	AltitudeFt    *float64          `json:"altitudeFt,omitempty"`
-	CeilingFt     *float64          `json:"ceilingFt,omitempty"`
+	Status                string            `json:"status"`
+	Datasets              []CoverageDataset `json:"datasets,omitempty"`
+	Unchecked             []string          `json:"unchecked"`
+	AltitudeCheck         string            `json:"altitudeCheck"`
+	AltitudeFt            *float64          `json:"altitudeFt,omitempty"`
+	CeilingFt             *float64          `json:"ceilingFt,omitempty"`
+	Terrain               *PointCoverage    `json:"terrain,omitempty"`
+	Airports              *PointCoverage    `json:"airports,omitempty"`
+	PublishedKeepOutZones *PointCoverage    `json:"publishedKeepOutZones,omitempty"`
+}
+
+type PointCoverage struct {
+	Status     string     `json:"status"`
+	Source     string     `json:"source"`
+	FreshUntil *time.Time `json:"freshUntil,omitempty"`
 }
 
 type CoverageDataset struct {
@@ -178,16 +190,17 @@ type CoverageDataset struct {
 }
 
 type RouteOptions struct {
-	WeatherAware         bool     `json:"weatherAware,omitempty"`
-	AircraftModel        string   `json:"aircraftModel,omitempty"`
-	DepartureAt          string   `json:"departureAt,omitempty"`
-	CruiseAirspeedMps    *float64 `json:"cruiseAirspeedMps,omitempty"`
-	MaxWindSpeedMps      *float64 `json:"maxWindSpeedMps,omitempty"`
-	ExtraClearanceMeters float64  `json:"extraClearanceMeters"`
-	AltitudeFt           *float64 `json:"altitudeFt,omitempty"`
-	CeilingFt            *float64 `json:"ceilingFt,omitempty"`
-	Profile              string   `json:"profile,omitempty"`
-	Preview              bool     `json:"preview,omitempty"`
+	MinTerrainClearanceFt *float64 `json:"minTerrainClearanceFt,omitempty"`
+	WeatherAware          bool     `json:"weatherAware,omitempty"`
+	AircraftModel         string   `json:"aircraftModel,omitempty"`
+	DepartureAt           string   `json:"departureAt,omitempty"`
+	CruiseAirspeedMps     *float64 `json:"cruiseAirspeedMps,omitempty"`
+	MaxWindSpeedMps       *float64 `json:"maxWindSpeedMps,omitempty"`
+	ExtraClearanceMeters  float64  `json:"extraClearanceMeters"`
+	AltitudeFt            *float64 `json:"altitudeFt,omitempty"`
+	CeilingFt             *float64 `json:"ceilingFt,omitempty"`
+	Profile               string   `json:"profile,omitempty"`
+	Preview               bool     `json:"preview,omitempty"`
 }
 
 type PublicEndpointUpdate struct {

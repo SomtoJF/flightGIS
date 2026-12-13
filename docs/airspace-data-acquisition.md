@@ -193,3 +193,30 @@ WHERE r.source = 'NATS AIS' AND r.country = 'GB' AND z.deleted_at IS NULL AND r.
 2. Run the UK importer with `-dry-run` and compare counts, category changes, checksums, and the coverage date against the archived release. After the new release takes effect, run it again to publish atomically.
 3. Run the verification queries. Exercise a countrywide UK zone request, a clear route, and a detour with the new data before completing rollout.
 4. To restore a previous release, dry-run and reimport its archived files with their original dates and checksum. Verify fingerprints and freshness again. Restoring an expired snapshot preserves its stale status. On a first-load rollback, soft-delete the `NATS AIS`/`GB` source rows, related zones, and coverage row in one transaction. A subsequent import restores the same UUIDs.
+
+## UK tall-structure catalog
+
+NATS ENR 5.4 publishes reported structures from 100 m AGL in its Area 1 dataset. Use the XML ZIP with the publisher checksum. The supplied coverage polygon determines where FlightGIS reports coverage. The pinned UK ADM0 land boundary covers the UK land footprint. Use a boundary that includes the Crown Dependencies to report coverage there. [NATS digital datasets](https://nats-uk.ead-it.com/cms-nats/opencms/en/Publications/digital-datasets/) · [CAA obstacle data](https://www.caa.co.uk/commercial-industry/airspace/event-and-obstacle-notification/distribution-of-obstacle-data/)
+
+From `server`, set `DATABASE_URL` and run the importer. Substitute the dates and archive for the release being loaded.
+
+```sh
+go run ./cmd/import-uk-airspace -obstacles \
+  -aixm EG_OBS_DS_AREA1_FULL_20261126_XML.zip \
+  -coverage airspace-snapshots/2026-12-10-uk/geoBoundaries-GBR-ADM0.geojson \
+  -coverage-version 'geoBoundaries · Eurostat · CC BY 4.0' \
+  -effective 2026-11-26 -fresh-until 2026-12-24 \
+  -retrieved 2026-12-12 -coverage-retrieved 2026-12-10 -dry-run
+```
+
+Review the record count and checksums, then remove `-dry-run` to publish. A failed import leaves the previous snapshot active. Stale snapshots still supply obstacle buffers. The route reports the coverage and effective date separately from airspace and terrain.
+
+## Terrain routing verification
+
+The server container builds with `-tags gdal` and includes native GDAL. Local builds with GDAL headers and `pkg-config` can use `go run -tags gdal ./cmd`. Routes use a 30 m wide corridor over the Copernicus GLO-30 digital surface model. Height above takeoff uses the modeled surface at launch. [Copernicus DEM data](https://registry.opendata.aws/copernicus-dem/)
+
+With the cited UK obstacle snapshot loaded, set `UK_OBSTACLE_TEST_DATABASE_URL` to the smoke database and run the live checks from a GDAL-enabled build environment.
+
+```sh
+FLIGHTGIS_DEM_SMOKE=1 go test -tags gdal ./internal/airspace -run '^TestLiveUKTerrainAndObstacles$' -count=1 -v
+```

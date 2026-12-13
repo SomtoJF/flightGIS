@@ -69,7 +69,45 @@ export type RouteWeather = {
   }[];
 };
 
+export type RouteTerrainSample = {
+  fromMeters: number;
+  toMeters: number;
+  surfaceMinFt?: number;
+  surfaceMaxFt?: number;
+  flightMinFt?: number;
+  flightMaxFt?: number;
+};
+
+export type RouteTerrain = {
+  status: "checked" | "conflict" | "coverage_gap" | "search_limit";
+  coverage: "covered" | "gap" | "unchecked";
+  source: string;
+  detail?: string;
+  mode: "automatic_cruise" | "fixed_agl";
+  minTerrainClearanceFt: number;
+  corridorHalfWidthMeters: number;
+  cruiseElevationFt?: number;
+  heightAboveTakeoffFt?: number;
+  tightestClearanceFt?: number;
+  samples?: RouteTerrainSample[];
+};
+
+export type RouteDetourReason = {
+  kind: "terrain_high" | "terrain_low" | "obstacle";
+  name: string;
+  coordinates: [number, number];
+};
+
 export type FlightRoute = {
+  terrain?: RouteTerrain;
+  obstacles?: {
+    status: "covered" | "stale" | "partial" | "unavailable";
+    source: string;
+    effective?: string;
+    freshUntil?: string;
+    minimumHeightMeters: number;
+  };
+  detourReasons?: RouteDetourReason[];
   weather?: RouteWeather;
   geometry?: { type: "LineString"; coordinates: [number, number][] };
   distanceMeters: number;

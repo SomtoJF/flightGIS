@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"gorm.io/gorm"
 )
@@ -24,13 +25,13 @@ func aixmGeometry(tx *gorm.DB, surface aixmSurface, borders map[string]aixmCurve
 	}
 	polygons := make([][][]point, 0, len(surface.Patches))
 	for _, patch := range surface.Patches {
-		exterior, err := aixmRingPoints(tx, patch.Exterior, borders)
+		exterior, err := aixmPatchRing(tx, patch.Exterior, borders)
 		if err != nil {
 			return nil, err
 		}
 		rings := [][]point{exterior}
 		for _, hole := range patch.Holes {
-			points, err := aixmRingPoints(tx, hole, borders)
+			points, err := aixmPatchRing(tx, hole, borders)
 			if err != nil {
 				return nil, err
 			}
@@ -42,6 +43,20 @@ func aixmGeometry(tx *gorm.DB, surface aixmSurface, borders map[string]aixmCurve
 		Type        string      `json:"type"`
 		Coordinates [][][]point `json:"coordinates"`
 	}{"MultiPolygon", polygons})
+}
+
+func aixmPatchRing(tx *gorm.DB, rings aixmRings, borders map[string]aixmCurve) ([]point, error) {
+	if len(rings.Curved.Members) > 0 {
+		return aixmRingPoints(tx, rings.Curved, borders)
+	}
+	points, err := aixmCoordinates(rings.Linear.Positions, rings.Linear.PositionList)
+	if err != nil {
+		return nil, err
+	}
+	if len(points) < 4 || points[0] != points[len(points)-1] {
+		return nil, errors.New("invalid AIXM linear ring")
+	}
+	return points, nil
 }
 
 type aixmRingPart struct {
@@ -166,13 +181,16 @@ func appendDistinctVertex(points []point, vertex point) []point {
 }
 
 func aixmSegmentPoints(tx *gorm.DB, s aixmSegment) ([]point, error) {
-	points := make([]point, 0, len(s.Points))
-	for _, pos := range s.Points {
-		vertex, err := parseAIXMPosition(pos)
-		if err != nil {
-			return nil, err
+	positions := s.Points
+	if len(s.Positions) > 0 {
+		if len(positions) > 0 {
+			return nil, errors.New("AIXM segment mixes position formats")
 		}
-		points = append(points, vertex)
+		positions = s.Positions
+	}
+	points, err := aixmCoordinates(positions, s.PositionList)
+	if err != nil {
+		return nil, err
 	}
 	switch s.XMLName.Local {
 	case "GeodesicString", "LineStringSegment":
@@ -191,6 +209,27 @@ func aixmSegmentPoints(tx *gorm.DB, s aixmSegment) ([]point, error) {
 	default:
 		return nil, fmt.Errorf("unsupported AIXM segment %s", s.XMLName.Local)
 	}
+}
+
+func aixmCoordinates(positions []aixmPosition, list aixmPosition) ([]point, error) {
+	if list.Value != "" {
+		fields := strings.Fields(list.Value)
+		if len(positions) > 0 || len(fields)%2 != 0 {
+			return nil, errors.New("invalid AIXM position list")
+		}
+		for i := 0; i < len(fields); i += 2 {
+			positions = append(positions, aixmPosition{CRS: list.CRS, Value: fields[i] + " " + fields[i+1]})
+		}
+	}
+	points := make([]point, 0, len(positions))
+	for _, position := range positions {
+		vertex, err := parseAIXMPosition(position)
+		if err != nil {
+			return nil, err
+		}
+		points = append(points, vertex)
+	}
+	return points, nil
 }
 
 func hasLongGeodesic(points []point) bool {

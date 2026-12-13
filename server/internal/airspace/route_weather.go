@@ -25,6 +25,7 @@ var (
 )
 
 type weatherGrid struct {
+	terrain    *terrainCheck
 	ctx        context.Context
 	provider   weather.Provider
 	start, end time.Time
@@ -293,9 +294,14 @@ func (g *weatherGrid) saveTrace(result *model.RouteWeather, traces ...*weatherTr
 
 func (p Planner) applyWeather(ctx context.Context, request Request, baseline *model.FlightRoute, zones []zone, airspaceChecked bool) (*model.FlightRoute, error) {
 	options := request.Options
+	if options.AltitudeFt == nil {
+		baseline.Weather = &model.RouteWeather{Status: "unavailable",
+			Detail: "Weather ETA unavailable for automatic cruise, which varies in height above ground."}
+		return baseline, nil
+	}
 	departure, err := weather.ParseTime(options.DepartureAt)
 	if err != nil || options.CruiseAirspeedMps == nil || !weather.Positive(*options.CruiseAirspeedMps) ||
-		options.MaxWindSpeedMps == nil || !weather.Positive(*options.MaxWindSpeedMps) || options.AltitudeFt == nil ||
+		options.MaxWindSpeedMps == nil || !weather.Positive(*options.MaxWindSpeedMps) ||
 		!weather.Finite(*options.AltitudeFt) || *options.AltitudeFt < 0 {
 		return nil, errors.New("Weather-aware routing requires departure with timezone, cruise airspeed, max wind speed, and flight altitude AGL.")
 	}
@@ -305,6 +311,13 @@ func (p Planner) applyWeather(ctx context.Context, request Request, baseline *mo
 	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
 	g := newWeatherGrid(ctx, p.Weather, options, departure)
+	if p.Terrain != nil {
+		if baseline.Terrain != nil && baseline.Terrain.Status == "checked" {
+			g.terrain = newTerrainCheck(ctx, p.Terrain, options)
+		} else {
+			airspaceChecked = false
+		}
+	}
 	result := &model.RouteWeather{DepartureAt: departure, MaxWindSpeedMps: *options.MaxWindSpeedMps,
 		WindHeightMeters: min(120, max(10, g.height)), HeightClamped: g.height < 10 || g.height > 120}
 	baseline.Weather = result

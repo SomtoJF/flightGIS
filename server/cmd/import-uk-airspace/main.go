@@ -14,6 +14,7 @@ import (
 	"github.com/somtoJF/flightGIS/internal/airspace"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func main() {
@@ -26,6 +27,7 @@ func main() {
 
 func run(ctx context.Context) error {
 	var snapshot airspace.UKSnapshot
+	obstacles := flag.Bool("obstacles", false, "Import the NATS ENR 5.4 Area 1 obstacle catalog")
 	archive := flag.String("aixm", "", "NATS AIXM ZIP containing XML and publisher checksum")
 	boundary := flag.String("coverage", "", "UK ADM0 GeoJSON")
 	flag.StringVar(&snapshot.BoundaryVersion, "coverage-version", "", "Pinned boundary version")
@@ -66,7 +68,9 @@ func run(ctx context.Context) error {
 	if dsn == "" {
 		return errors.New("DATABASE_URL is required")
 	}
-	db, err := gorm.Open(postgres.Open(dsn))
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.New(log.Default(), logger.Config{
+		SlowThreshold: time.Second, LogLevel: logger.Warn, ParameterizedQueries: true,
+	})})
 	if err != nil {
 		return err
 	}
@@ -75,7 +79,11 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer pool.Close()
-	report, err := airspace.ImportUK(ctx, db, snapshot)
+	importSnapshot := airspace.ImportUK
+	if *obstacles {
+		importSnapshot = airspace.ImportUKObstacles
+	}
+	report, err := importSnapshot(ctx, db, snapshot)
 	if err != nil {
 		return err
 	}

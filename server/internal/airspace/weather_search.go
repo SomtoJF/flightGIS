@@ -40,42 +40,17 @@ func (q *timedFrontier) Pop() any {
 	return value
 }
 
-type weatherLeg struct {
-	grid
-	zones           []zone
-	remainingMeters float64
-}
-
-func weatherLegs(points []point, zones []zone) []weatherLeg {
-	var legs []weatherLeg
-	for i := 1; i < len(points); i++ {
-		if points[i-1] == points[i] {
-			continue
-		}
-		g, ok := legGrid(points[i-1], points[i])
-		if !ok {
-			return nil
-		}
-		legs = append(legs, weatherLeg{grid: g, zones: g.localZones(zones)})
-	}
-	for i := len(legs) - 2; i >= 0; i-- {
-		next := legs[i+1]
-		legs[i].remainingMeters = next.remainingMeters + Haversine(next.start, next.end)
-	}
-	return legs
-}
-
 type timedSearch struct {
 	weather         *weatherGrid
 	departure       time.Time
-	legs            []weatherLeg
+	legs            []routeLeg
 	open            timedFrontier
 	best            map[timedCell]time.Time
 	missingForecast bool
 }
 
 func findWeatherDetour(g *weatherGrid, departure time.Time, points []point, zones []zone) ([]point, error) {
-	legs := weatherLegs(points, zones)
+	legs := routeLegs(points, zones)
 	if len(legs) == 0 {
 		return nil, errWeatherSearchLimit
 	}
@@ -118,9 +93,15 @@ func (s *timedSearch) expand(current *timedVisit) {
 	}
 }
 
-func (s *timedSearch) enqueue(current *timedVisit, to point, key timedCell, leg weatherLeg) {
+func (s *timedSearch) enqueue(current *timedVisit, to point, key timedCell, leg routeLeg) {
 	if firstCollision(current.position, to, leg.zones) != nil {
 		return
+	}
+	if terrain := s.weather.terrain; terrain != nil {
+		band, err := terrain.edge(current.position, to, anyAltitude)
+		if err != nil || !band.fits() {
+			return
+		}
 	}
 	arrival, err := s.weather.traverse(current.position, to, current.arrival, nil)
 	if err != nil {
@@ -161,6 +142,13 @@ func (p Planner) weatherDetour(ctx context.Context, request Request, zones []zon
 		return nil, nil, time.Time{}, err
 	}
 	result, err := p.verifyWeatherDetour(ctx, request, zones, points, path)
+	if err == nil && g.terrain != nil {
+		line := g.terrain.line(path)
+		if line.err != nil || !line.band.fits() {
+			return nil, nil, time.Time{}, errWeatherSearchLimit
+		}
+		attachCheckedTerrain(result, g.terrain.profile(line, path[0], "checked", ""), nil)
+	}
 	return result, trace, arrival, err
 }
 

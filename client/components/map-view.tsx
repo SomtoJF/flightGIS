@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import * as mapboxgl from "mapbox-gl/esm";
-import { mapPin, type AirspaceZone, type Coordinates, type FlightRoute, type MapPin, type RouteMap } from "@/lib/chat-route";
+import { mapPin, type AirspaceZone, type Coordinates, type FlightRoute, type MapPin, type RouteDetourReason, type RouteMap } from "@/lib/chat-route";
 
 import { clearZoneLayers, extendZoneBounds, isZoneClick, routeZones, standaloneZones, syncZoneLayers, watchZoneLabels } from "@/lib/map-zones";
 
@@ -96,6 +96,7 @@ function routeBounds(route: FlightRoute): mapboxgl.LngLatBounds {
   } else {
     extendZoneBounds(bounds, route.keepOutZones ?? []);
   }
+  route.detourReasons?.forEach(({ coordinates }) => bounds.extend(coordinates));
   return bounds;
 }
 
@@ -289,6 +290,21 @@ function clearRoute(map: mapboxgl.Map) {
   clearZoneLayers(map, routeZones);
 }
 
+function showDetourMarkers(map: mapboxgl.Map, reasons: RouteDetourReason[]) {
+  return reasons.map(({ kind, name, coordinates }) => {
+    const marker = document.createElement("button");
+    marker.type = "button";
+    marker.className = "size-4 rounded-full border-2 border-white bg-amber-600 shadow";
+    marker.title = name;
+    marker.setAttribute("aria-label", name);
+    if (kind === "obstacle") marker.classList.replace("bg-amber-600", "bg-red-700");
+    return new mapboxgl.Marker({ element: marker })
+      .setLngLat(coordinates)
+      .setPopup(new mapboxgl.Popup({ offset: 12 }).setText(name))
+      .addTo(map);
+  });
+}
+
 function renderRoute(
   map: mapboxgl.Map,
   route: FlightRoute,
@@ -296,6 +312,7 @@ function renderRoute(
   styleReady: boolean,
 ) {
   const geometry = previewLine(route);
+  const detourMarkers = showDetourMarkers(map, route.detourReasons ?? []);
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   let frame = 0;
   let progress = animate && !reduceMotion.matches ? 0 : 1;
@@ -356,5 +373,6 @@ function renderRoute(
   return () => {
     cancelAnimationFrame(frame);
     map.off("style.load", syncRoute);
+    detourMarkers.forEach((marker) => marker.remove());
   };
 }

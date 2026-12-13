@@ -62,25 +62,25 @@ func RouteDefinitions() []types.ToolDefinition {
 	altitude := map[string]any{"type": []string{"number", "null"}, "minimum": 0, "maximum": 60000}
 	return append([]types.ToolDefinition{
 		{
+			Name:        coverageTool,
+			Description: "Look up a named place or use exact coordinates to check terrain data, airport catalog and published keep-out zone coverage and freshness at one point. Read-only for the route and map.",
+			Parameters:  toolParameters(map[string]any{"location": point, "place": location}),
+		},
+		{
 			Name:        resolveLocationTool,
-			Description: "Resolve changed route locations together. Include waypoints and avoid areas only when requested and changed. Each supplied list replaces its group in user-requested order. An empty list clears the group. Use single matches immediately and present pending choices for approval together.",
+			Description: "When the user requests route creation or edits, resolve changed route locations together. Include waypoints and avoid areas only when requested and changed. Each supplied list replaces its group in user-requested order. An empty list clears the group. Use single matches immediately and present pending choices for approval together.",
 			Parameters: toolParameters(map[string]any{"start": location, "destination": location,
 				"waypoints": array(location), "avoid": array(toolParameters(avoidFields, "query"))}),
 		},
 		{
 			Name:        computeRouteTool,
-			Description: "Compute a recreational draft using the airspace catalog, resolved start and destination, and any user-requested waypoints or avoid areas. Omit unchanged options. Altitude or ceiling is feet AGL. Null altitude or ceiling restores the 400 ft default. Set preview for an explicit direct preview. For weather-aware routing provide departure with timezone, cruise airspeed, max wind speed and planned altitude AGL. Set weatherAware false for an airspace-only draft. Report the returned status, coverage, distance and weather result.",
-			Parameters: toolParameters(map[string]any{"start": point, "end": point, "altitudeFt": altitude, "ceilingFt": altitude,
+			Description: "Compute a recreational draft using the airspace catalog, resolved start and destination, and any user-requested waypoints or avoid areas. Omit unchanged options. Altitude or ceiling is feet AGL. Null altitude or ceiling restores the 400 ft default. Set preview for an explicit direct preview. Minimum terrain clearance defaults to 100 ft. With an explicit altitude AGL, weather routing needs departure with timezone, cruise airspeed and max wind speed. Automatic cruise has no weather ETA. Set weatherAware false for an airspace-only draft. Report the returned status, coverage, distance and weather result.",
+			Parameters: toolParameters(map[string]any{"start": point, "end": point, "altitudeFt": altitude, "ceilingFt": altitude, "minTerrainClearanceFt": altitude,
 				"extraClearanceMeters": map[string]any{"type": "number", "minimum": 0, "maximum": maxRadius},
 				"profile":              map[string]string{"type": "string"}, "preview": map[string]string{"type": "boolean"},
 				"weatherAware": map[string]string{"type": "boolean"}, "departureAt": weatherTimeParameter,
 				"aircraftModel":     map[string]string{"type": "string", "description": "Exact drone model. A change clears saved aircraft speeds before applying any speeds supplied in this call."},
 				"cruiseAirspeedMps": speedParameter, "maxWindSpeedMps": speedParameter}),
-		},
-		{
-			Name:        coverageTool,
-			Description: "Check airport catalog geographic coverage and freshness at one location without changing the route. Provide either a named place query or exact coordinates.",
-			Parameters:  toolParameters(map[string]any{"location": point, "place": location}),
 		},
 		{
 			Name:        currentTimeTool,
@@ -365,11 +365,26 @@ func summarizeRoute(route *model.FlightRoute) any {
 	result := map[string]any{"label": route.Label, "status": route.Status, "detail": route.Detail,
 		"distanceMeters": route.DistanceMeters, "coverage": route.Coverage,
 		"directBlockers": names, "keepOutZoneCount": len(route.KeepOutZones)}
+	if terrain := route.Terrain; terrain != nil {
+		result["terrain"] = map[string]any{"status": terrain.Status, "coverage": terrain.Coverage, "detail": terrain.Detail,
+			"mode": terrain.Mode, "cruiseElevationFt": terrain.CruiseElevationFt,
+			"heightAboveTakeoffFt": terrain.HeightAboveTakeoffFt, "tightestClearanceFt": terrain.TightestClearanceFt,
+			"climbPerformance": terrain.ClimbPerformance}
+	}
+	if route.Obstacles != nil {
+		result["obstacles"] = route.Obstacles
+	}
+	if len(route.DetourReasons) > 0 {
+		result["detourReasons"] = route.DetourReasons
+	}
 	if w := route.Weather; w != nil {
 		summary := map[string]any{"status": w.Status, "detail": w.Detail, "retryPrompt": w.RetryPrompt,
-			"departureAt": w.DepartureAt, "arrivalAt": w.ArrivalAt, "durationSeconds": w.DurationSeconds,
+			"arrivalAt": w.ArrivalAt, "durationSeconds": w.DurationSeconds,
 			"warnings": w.Warnings, "detoured": w.Detoured, "windHeightMeters": w.WindHeightMeters,
 			"heightClamped": w.HeightClamped, "checkedHours": w.CheckedHours}
+		if !w.DepartureAt.IsZero() {
+			summary["departureAt"] = w.DepartureAt
+		}
 		if len(w.Cells) > 0 {
 			summary["source"] = w.Cells[0].Source
 		}
@@ -389,9 +404,14 @@ func (r *RouteTools) coverage(ctx context.Context, arguments string) any {
 	point, ok := input.Location.coordinates()
 	name := ""
 	if input.Place != nil {
-		ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+		input.Place.Query = strings.TrimSpace(input.Place.Query)
+		_, validBias := input.Place.Proximity.coordinates()
+		if input.Place.Query == "" || (input.Place.Proximity != nil && !validBias) {
+			return lookupResult{Error: "Provide a place name and valid proximity if supplied."}
+		}
+		lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
 		defer cancel()
-		result := r.geo.resolveSingle(ctx, *input.Place)
+		result := r.geo.resolveSingle(lookupCtx, *input.Place)
 		if result.Location == nil {
 			return result
 		}
@@ -403,7 +423,7 @@ func (r *RouteTools) coverage(ctx context.Context, arguments string) any {
 	}
 	coverage, err := r.planner.Coverage(ctx, point)
 	if err != nil {
-		slog.WarnContext(ctx, "airspace coverage unavailable", "error", err)
+		slog.WarnContext(ctx, "point coverage check failed", "error", err)
 	}
-	return map[string]any{"location": name, "coverage": coverage}
+	return map[string]any{"location": name, "coordinates": point, "coverage": coverage}
 }

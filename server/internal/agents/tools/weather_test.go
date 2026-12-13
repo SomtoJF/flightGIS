@@ -63,10 +63,10 @@ func TestWeatherRouteInputPersistence(t *testing.T) {
 	end := RouteEndpoint{Resolved: &model.Location{Coordinates: model.Coordinates{Lng: 3.4, Lat: 6.5}}}
 	state := RouteState{Start: start, End: end}
 	tools := NewRouteTools(Geoapify{}, state)
-	missing := tools.compute(t.Context(), `{"weatherAware":true,"cruiseAirspeedMps":9}`)
-	if result, ok := missing.(lookupResult); !ok || !strings.Contains(result.Error, "departure time") ||
-		strings.Contains(result.Error, "cruise airspeed") {
-		t.Fatalf("missing inputs: %+v", missing)
+	automatic := tools.compute(t.Context(), `{"weatherAware":true,"cruiseAirspeedMps":9}`)
+	if route, ok := automatic.(*model.FlightRoute); !ok || route.Weather == nil ||
+		route.Weather.Status != "unavailable" || !strings.Contains(route.Weather.Detail, "automatic cruise") {
+		t.Fatalf("automatic cruise weather: %+v", automatic)
 	}
 	raw, err := json.Marshal(tools.Turn.Metadata)
 	if err != nil {

@@ -24,6 +24,7 @@ const (
 type Planner struct {
 	DB      *gorm.DB
 	Weather weather.Provider
+	Terrain TerrainSource
 }
 
 type RequiredPoint struct {
@@ -49,11 +50,23 @@ type zone struct {
 	AltitudeUnresolved   bool
 	ActivationUnresolved bool
 	parts                []boundedPolygon
+	anchor               point
 }
 
 func (p Planner) Compute(ctx context.Context, request Request) (*model.FlightRoute, error) {
 	if len(request.Points) < 2 {
 		return nil, errors.New("a route requires at least two points")
+	}
+	_, ceiling := altitudeBand(request.Options)
+	if !(ceiling >= 0 && ceiling <= 60_000) || (request.Options.AltitudeFt != nil && request.Options.CeilingFt != nil) {
+		return nil, errors.New("provide either an altitude or ceiling between 0 and 60,000 ft AGL")
+	}
+	minimum := request.Options.TerrainClearanceFt()
+	if !(minimum >= 0 && minimum <= 60_000) {
+		return nil, errors.New("minimum terrain clearance must be between 0 and 60,000 ft")
+	}
+	if request.Options.AltitudeFt == nil && minimum > ceiling {
+		return nil, errors.New("minimum terrain clearance cannot exceed the AGL ceiling")
 	}
 	direct := make([]point, 0, len(request.Points))
 	for _, required := range request.Points {
@@ -65,10 +78,19 @@ func (p Planner) Compute(ctx context.Context, request Request) (*model.FlightRou
 		if !recreational(request.Options.Profile) {
 			label = "Direct preview · operation profile unsupported."
 		}
-		return routeResult(direct, "preview", label, "", &coverage, nil), nil
+		result := routeResult(direct, "preview", label, "", &coverage, nil)
+		result.Obstacles = obstacleCoverageUnavailable()
+		return result, nil
 	}
 	if p.DB == nil {
 		result := unavailable(direct, request)
+		if p.Terrain != nil && len(request.Avoid) == 0 {
+			var err error
+			result, err = p.planTerrain(ctx, nil, request, direct, nil)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if request.Options.WeatherAware {
 			return p.applyWeather(ctx, request, result, nil, false)
 		}
@@ -85,7 +107,11 @@ func (p Planner) Compute(ctx context.Context, request Request) (*model.FlightRou
 		if err != nil {
 			return err
 		}
-		result, err = plan(tx, request, direct, zones)
+		if p.Terrain != nil {
+			result, err = p.planTerrain(airspaceCtx, tx, request, direct, zones)
+		} else {
+			result, err = plan(tx, request, direct, zones)
+		}
 		return err
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
@@ -115,10 +141,12 @@ func recreational(profile string) bool {
 
 func unavailable(direct []point, request Request) *model.FlightRoute {
 	coverage := coverageFor(request.Options, "unavailable")
+	result := routeResult(direct, "preview", directLabel, "", &coverage, nil)
 	if len(request.Avoid) > 0 {
-		return routeResult(nil, "unavailable", "Draft unavailable · keep-out checks unavailable.", "", &coverage, nil)
+		result = routeResult(nil, "unavailable", "Draft unavailable · keep-out checks unavailable.", "", &coverage, nil)
 	}
-	return routeResult(direct, "preview", directLabel, "", &coverage, nil)
+	result.Obstacles = obstacleCoverageUnavailable()
+	return result
 }
 
 func plan(tx *gorm.DB, request Request, direct []point, zones []zone) (*model.FlightRoute, error) {
@@ -183,6 +211,7 @@ type storedRouteZone struct {
 	FloorReference, CeilingReference string
 	LocalType                        string
 	Floor                            float64
+	Lng, Lat                         float64
 	Ceiling                          *float64
 	ActivationUnknown                bool
 }
@@ -202,6 +231,7 @@ func loadZones(tx *gorm.DB, request Request) ([]zone, error) {
 		item := zone{
 			KeepOutZone: model.KeepOutZone{ID: row.ID, Name: row.Name, Source: row.Source,
 				Attribution: row.Source, Geometry: json.RawMessage(row.Geometry)},
+			anchor:             point{row.Lng, row.Lat},
 			AltitudeUnresolved: altitudeUnresolved, ActivationUnresolved: row.ActivationUnknown,
 		}
 		if err := item.prepare(); err != nil {
@@ -220,13 +250,14 @@ func loadZones(tx *gorm.DB, request Request) ([]zone, error) {
 }
 
 func queryRouteZones(tx *gorm.DB, request Request) ([]storedRouteZone, error) {
-	const effective = `CASE WHEN ? > 0 THEN ST_Buffer(z.geom::geography, ?)::geometry ELSE z.geom END`
+	const effective = `CASE WHEN ? > 0 AND r.source=? THEN ST_Buffer(z.geom::geography, ? / cos(pi()/128), 'quad_segs=32')::geometry
+		WHEN ? > 0 THEN ST_Buffer(z.geom::geography, ?)::geometry ELSE z.geom END`
 	clearance := request.Options.ExtraClearanceMeters
 	envelope := routeEnvelope(request.Points, searchMargin+clearance+10000)
 	var rows []storedRouteZone
 	// Keep zones from stale snapshots in the check and report freshness independently.
 	err := tx.Raw(`SELECT z.id_external AS id, r.name, r.source,
-		ST_AsGeoJSON(`+effective+`, 15) AS geometry, z.vertical_reference,
+		ST_AsGeoJSON(`+effective+`, 15) AS geometry, z.vertical_reference, ST_X(r.geom) AS lng, ST_Y(r.geom) AS lat,
 		z.floor_ft AS floor, z.ceiling_ft AS ceiling,
 		COALESCE(r.properties->>'floorReference', '') AS floor_reference,
 		COALESCE(r.properties->>'ceilingReference', '') AS ceiling_reference,
@@ -234,11 +265,14 @@ func queryRouteZones(tx *gorm.DB, request Request) ([]storedRouteZone, error) {
 		(r.source=? AND r.properties @> '{"activationUnknown":true}'::jsonb) AS activation_unknown
 		FROM airspace_keep_out_zones z JOIN airspace_source_records r ON r.id=z.source_record_id
 		WHERE z.deleted_at IS NULL AND r.deleted_at IS NULL AND z.geom && ST_MakeEnvelope(?,?,?,?,4326)
-		ORDER BY z.id`, clearance, clearance, ukSource, envelope.minX, envelope.minY, envelope.maxX, envelope.maxY).Scan(&rows).Error
+		ORDER BY z.id`, clearance, obstacleSource, clearance, clearance, clearance, ukSource, envelope.minX, envelope.minY, envelope.maxX, envelope.maxY).Scan(&rows).Error
 	return rows, err
 }
 
 func routeZoneAltitude(row storedRouteZone, low, high float64) (applies, unresolved bool) {
+	if row.Source == obstacleSource {
+		return true, false
+	}
 	if row.Source != ukSource {
 		if row.VerticalReference != "AGL" {
 			return true, true
@@ -299,12 +333,25 @@ func verifyRoute(tx *gorm.DB, path []point, zones []zone, relevant map[string]bo
 		return false, nil
 	}
 	type zoneGeometry struct {
-		ID       string          `json:"id"`
-		Geometry json.RawMessage `json:"geometry"`
+		ID           string          `json:"id"`
+		Geometry     json.RawMessage `json:"geometry"`
+		NearbyMeters int             `json:"nearbyMeters"`
 	}
 	geometries := make([]zoneGeometry, 0, len(zones))
 	for _, item := range zones {
-		geometries = append(geometries, zoneGeometry{item.ID, item.Geometry})
+		distance := 10_000
+		if item.Source == obstacleSource {
+			distance = 500
+		}
+		for i := 1; i < len(path); i++ {
+			if item.near(path[i-1], path[i], float64(distance)) {
+				geometries = append(geometries, zoneGeometry{item.ID, item.Geometry, distance})
+				break
+			}
+		}
+	}
+	if len(geometries) == 0 {
+		return false, nil
 	}
 	raw, err := json.Marshal(geometries)
 	if err != nil {
@@ -315,10 +362,11 @@ func verifyRoute(tx *gorm.DB, path []point, zones []zone, relevant map[string]bo
 		Intersects, Nearby bool
 	}
 	err = tx.Raw(`WITH path AS (SELECT ST_SetSRID(ST_GeomFromGeoJSON(?),4326) AS geom),
-		zones AS (SELECT zone->>'id' AS id, ST_SetSRID(ST_GeomFromGeoJSON(zone->'geometry'),4326) AS geom
+		zones AS (SELECT zone->>'id' AS id, (zone->>'nearbyMeters')::integer AS nearby_meters,
+		    ST_SetSRID(ST_GeomFromGeoJSON(zone->'geometry'),4326) AS geom
 			FROM jsonb_array_elements(?::jsonb) AS zone)
 		SELECT z.id, ST_Intersects(z.geom,p.geom) AS intersects,
-		ST_DWithin(z.geom::geography,p.geom::geography,10000,false) AS nearby
+		ST_DWithin(z.geom::geography,p.geom::geography,z.nearby_meters,false) AS nearby
 		FROM zones z CROSS JOIN path p`, lineJSON(path), string(raw)).Scan(&checks).Error
 	if err != nil {
 		return false, err
@@ -345,7 +393,16 @@ func checkedResult(tx *gorm.DB, line, check []point, req Request, zones []zone, 
 			status, label = "preview", directLabel
 		}
 	}
-	return routeResult(line, status, label, detail, &coverage, saved), nil
+	result := routeResult(line, status, label, detail, &coverage, saved)
+	result.Obstacles, err = queryObstacleCoverage(tx, check)
+	for _, item := range zones {
+		if item.Source == obstacleSource && item.DirectBlocker && relevant[item.ID] {
+			result.DetourReasons = append(result.DetourReasons, model.RouteDetourReason{
+				Kind: "obstacle", Name: item.Name, Coordinates: item.anchor,
+			})
+		}
+	}
+	return result, err
 }
 
 func summarizeRouteZones(zones []zone, relevant map[string]bool, coverage *model.AirspaceCoverage) ([]model.KeepOutZone, bool, bool) {
@@ -375,7 +432,7 @@ func altitudeBand(options model.RouteOptions) (float64, float64) {
 	if options.CeilingFt != nil {
 		return 0, *options.CeilingFt
 	}
-	return 0, 400
+	return 0, model.DefaultRouteCeilingFt
 }
 
 func coverageFor(options model.RouteOptions, status string) model.AirspaceCoverage {
@@ -387,28 +444,10 @@ func coverageFor(options model.RouteOptions, status string) model.AirspaceCovera
 		AltitudeFt: options.AltitudeFt, CeilingFt: options.CeilingFt,
 		Unchecked: []string{publishedAirspace, "temporary restrictions", "terrain", "weather"}}
 	if coverage.AltitudeFt == nil && coverage.CeilingFt == nil && recreational(options.Profile) {
-		ceiling := 400.0
+		ceiling := model.DefaultRouteCeilingFt
 		coverage.CeilingFt = &ceiling
 	}
 	return coverage
-}
-
-func (p Planner) Coverage(ctx context.Context, location model.Coordinates) (model.AirspaceCoverage, error) {
-	options := model.RouteOptions{}
-	coverage := coverageFor(options, "unavailable")
-	var err error
-	if p.DB != nil {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		raw, _ := json.Marshal(struct {
-			Type        string `json:"type"`
-			Coordinates point  `json:"coordinates"`
-		}{"Point", point{location.Lng, location.Lat}})
-		coverage, err = queryCoverage(p.DB.WithContext(ctx), string(raw), options)
-	}
-	coverage.AltitudeCheck = "unchecked"
-	coverage.CeilingFt = nil
-	return coverage, err
 }
 
 func queryCoverage(tx *gorm.DB, geometry string, options model.RouteOptions) (model.AirspaceCoverage, error) {
@@ -421,7 +460,7 @@ func queryCoverage(tx *gorm.DB, geometry string, options model.RouteOptions) (mo
 	err := tx.Raw(`WITH path AS (SELECT ST_SetSRID(ST_GeomFromGeoJSON(?),4326) AS geom),
 		matched AS (
 			SELECT c.* FROM airspace_dataset_coverage c, path p
-			WHERE c.deleted_at IS NULL AND ST_Intersects(c.geom,p.geom)
+			WHERE c.deleted_at IS NULL AND c.source <> ? AND ST_Intersects(c.geom,p.geom)
 		), footprint AS (
 			SELECT ST_Union(geom) FILTER (WHERE fresh_until > now()) AS fresh,
 				ST_Union(geom) AS all_coverage,
@@ -432,7 +471,7 @@ func queryCoverage(tx *gorm.DB, geometry string, options model.RouteOptions) (mo
 		SELECT COALESCE(ST_Covers(f.fresh,p.geom),false) AS covered,
 		COALESCE(ST_Covers(f.all_coverage,p.geom),false) AS stale, f.datasets,
 		EXISTS (SELECT 1 FROM matched WHERE source=? AND fresh_until > now() AND ST_Covers(geom,p.geom)) AS published
-		FROM footprint f, path p`, geometry, ukSource).Row().Scan(&result.Covered, &result.Stale, &result.Datasets, &result.Published)
+		FROM footprint f, path p`, geometry, obstacleSource, ukSource).Row().Scan(&result.Covered, &result.Stale, &result.Datasets, &result.Published)
 	coverage := coverageFor(options, "unavailable")
 	if err != nil {
 		return coverage, err

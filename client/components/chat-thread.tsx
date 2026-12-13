@@ -25,6 +25,7 @@ import {
 } from "@/lib/chat-route";
 import ChatMarkdown from "./chat-markdown";
 import LocationApproval from "./location-approval";
+import RouteProfile from "./route-profile";
 
 type Selections = Record<string, AnswerRequest | undefined>;
 
@@ -246,6 +247,7 @@ export default function ChatThread({
                     )}
                   </div>
                 )}
+                {message.flightRoute && <RouteProfile route={message.flightRoute} />}
                 {message.flightRoute?.coverage && (
                   <div className="mt-1 text-xs text-muted-foreground">
                     {message.flightRoute.coverage.status === "stale" && (
@@ -261,7 +263,7 @@ export default function ChatThread({
                   </div>
                 )}
                 {(message.flightRoute?.geometry?.coordinates?.length ||
-                  message.flightRoute?.keepOutZones?.length) ? (
+                  message.flightRoute?.keepOutZones?.length || message.flightRoute?.detourReasons?.length) ? (
                   <Button
                     type="button"
                     size="sm"

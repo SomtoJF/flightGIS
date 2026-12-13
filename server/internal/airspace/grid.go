@@ -181,6 +181,31 @@ func legGrid(start, end point) (grid, bool) {
 	return g, true
 }
 
+type routeLeg struct {
+	grid
+	zones           []zone
+	remainingMeters float64
+}
+
+func routeLegs(points []point, zones []zone) []routeLeg {
+	var legs []routeLeg
+	for i := 1; i < len(points); i++ {
+		if points[i-1] == points[i] {
+			continue
+		}
+		g, ok := legGrid(points[i-1], points[i])
+		if !ok {
+			return nil
+		}
+		legs = append(legs, routeLeg{grid: g, zones: g.localZones(zones)})
+	}
+	for i := len(legs) - 2; i >= 0; i-- {
+		next := legs[i+1]
+		legs[i].remainingMeters = next.remainingMeters + Haversine(next.start, next.end)
+	}
+	return legs
+}
+
 func (g grid) localZones(zones []zone) []zone {
 	legZones := make([]zone, 0, len(zones))
 	for _, item := range zones {

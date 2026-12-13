@@ -19,6 +19,7 @@ func updateOptions(previous model.RouteOptions, arguments string) (model.RouteOp
 		MaxWindSpeedMps   *float64        `json:"maxWindSpeedMps"`
 		Altitude          json.RawMessage `json:"altitudeFt"`
 		Ceiling           json.RawMessage `json:"ceilingFt"`
+		TerrainClearance  json.RawMessage `json:"minTerrainClearanceFt"`
 		Clearance         *float64        `json:"extraClearanceMeters"`
 		Profile           *string         `json:"profile"`
 		Preview           *bool           `json:"preview"`
@@ -41,6 +42,16 @@ func updateOptions(previous model.RouteOptions, arguments string) (model.RouteOp
 			(next.AltitudeFt != nil && next.CeilingFt != nil) {
 			return next, errors.New("Provide either an altitude or ceiling between 0 and 60,000 ft AGL.")
 		}
+	}
+	if !setAltitude(flags.TerrainClearance, &next.MinTerrainClearanceFt) {
+		return previous, errors.New("Minimum terrain clearance must be between 0 and 60,000 ft.")
+	}
+	ceiling := model.DefaultRouteCeilingFt
+	if next.CeilingFt != nil {
+		ceiling = *next.CeilingFt
+	}
+	if next.AltitudeFt == nil && next.TerrainClearanceFt() > ceiling {
+		return previous, errors.New("Minimum terrain clearance cannot exceed the AGL ceiling.")
 	}
 	if flags.DepartureAt != nil {
 		if _, err := weather.ParseTime(*flags.DepartureAt); err != nil {
@@ -94,13 +105,13 @@ func setAltitude(raw json.RawMessage, target **float64) bool {
 
 func equalOptions(a, b model.RouteOptions) bool {
 	return a.ExtraClearanceMeters == b.ExtraClearanceMeters && a.Profile == b.Profile && a.Preview == b.Preview &&
-		sameNumber(a.AltitudeFt, b.AltitudeFt) && sameNumber(a.CeilingFt, b.CeilingFt) &&
+		sameNumber(a.MinTerrainClearanceFt, b.MinTerrainClearanceFt) && sameNumber(a.AltitudeFt, b.AltitudeFt) && sameNumber(a.CeilingFt, b.CeilingFt) &&
 		a.WeatherAware == b.WeatherAware && a.DepartureAt == b.DepartureAt && a.AircraftModel == b.AircraftModel &&
 		sameNumber(a.CruiseAirspeedMps, b.CruiseAirspeedMps) && sameNumber(a.MaxWindSpeedMps, b.MaxWindSpeedMps)
 }
 
 func missingWeatherInputs(options model.RouteOptions) []string {
-	if !options.WeatherAware {
+	if !options.WeatherAware || options.AltitudeFt == nil {
 		return nil
 	}
 	var missing []string
@@ -112,9 +123,6 @@ func missingWeatherInputs(options model.RouteOptions) []string {
 	}
 	if options.MaxWindSpeedMps == nil {
 		missing = append(missing, "aircraft max wind speed (m/s)")
-	}
-	if options.AltitudeFt == nil {
-		missing = append(missing, "planned flight altitude (ft AGL)")
 	}
 	return missing
 }
