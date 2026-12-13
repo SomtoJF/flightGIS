@@ -16,16 +16,16 @@ const fraunces = Fraunces({ subsets: ["latin"], display: "swap" });
 
 const suggestions = [
   {
-    label: "Plan a survey",
-    prompt: "Help me plan a drone survey for [location].",
+    label: "Plan a drone route",
+    prompt: "Help me plan a drone route that avoids known airspace restrictions. Ask me for my start, destination, and any waypoints.",
   },
   {
-    label: "Build a preflight checklist",
-    prompt: "Build a preflight checklist for my drone flight at [location].",
+    label: "Explore airspace restrictions",
+    prompt: "Show me the known airspace restrictions near my flight area. Ask me where I’m flying.",
   },
   {
-    label: "Review a flight plan",
-    prompt: "Help me review this drone flight plan: ",
+    label: "Estimate arrival with forecast winds",
+    prompt: "Help me estimate my drone’s arrival time using forecast winds along the route. Ask me for the route, departure time and time zone, flight altitude, and aircraft details.",
   },
 ];
 
