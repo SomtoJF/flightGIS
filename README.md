@@ -21,21 +21,21 @@ Plan a drone flight in plain language, review the route and elevation profile, a
 
 For a weather check, provide a departure time with time zone, flight altitude, cruise airspeed and wind limit. Give the assistant the exact aircraft model to look up published values. A speed used in a manufacturer’s endurance test is not necessarily a recommended cruise speed. Supply your own planning values for any undocumented metrics.
 
-## A flight across Lagos
+## Peak District planning demo
 
-### Airspace-aware routing
+### Airspace and terrain
 
-![Blue route between two Lagos pins bending north around overlapping red airport and heliport buffers, with the route summary in chat](docs/screenshots/lagos-airspace-detour.webp)
+![Three pins mark a blue route from Long Hill via Buxton to Oakamoor. The route bends east of two red keep-out zones, with DJI Mavic 3E inputs and an open elevation profile in chat.](docs/screenshots/peak-district-route.webp)
 
-The direct path crosses the Murtala Muhammed International Airport and Maryland Heliport buffers. With 350 m of extra clearance, the planner finds a 33.32 km route north of both.
+Planning demo. The 32.65 km draft goes from Long Hill via Buxton to the Beehive Guest House in Oakamoor. It detours east of the mapped Harpur Hill and Upper Hulme restrictions and shows the Copernicus GLO-30 elevation profile at 350 ft AGL.
 
 ### Weather-aware ETA
 
-![Wind overlay and hourly forecast controls on the same Lagos route alongside aircraft settings and estimated arrival in chat](docs/screenshots/lagos-wind-eta.webp)
+![Wind streaks and falling rain animate over the same three-pin route. Both weather layers are enabled, and the chat shows the DJI Mavic 3E and wind-adjusted ETA.](docs/screenshots/peak-district-weather.gif)
 
-For an 08:00 UTC departure on 12 December 2026, forecast winds stay below the 12 m/s limit. At 15 m/s cruise airspeed, the trip takes about 34 minutes instead of 37 in still air. Estimated arrival is 08:34 UTC.
+Planning demo. The overlay shows the 05:00 UTC forecast on 16 December 2026. For a 05:15 UTC departure, the planner estimates arrival at 06:13 UTC after about 58 minutes, using 12 m/s assumed cruise airspeed and a 12 m/s planning wind limit. [Open-Meteo GFS](https://open-meteo.com/en/docs/gfs-api)
 
-Both captures replay the planner’s output with sample chat text, imported OurAirports zones and an Open-Meteo GFS forecast.
+Both captures replay the planner’s output with sample chat text. DJI’s 12 m/s wind resistance figure applies to takeoff and landing. The modeled duration exceeds the Mavic 3E’s published maximum flight time. [DJI Mavic 3E specifications](https://enterprise.dji.com/mavic-3-enterprise/specs)
 
 ## Airspace and terrain coverage
 
