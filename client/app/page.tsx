@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useReducer, useState } from "react";
+import AirspaceCoverageBanner from "@/components/airspace-coverage-banner";
 import Chat from "@/components/chat";
 import MapControls from "@/components/map-controls";
 import MapView from "@/components/map-view";
@@ -48,10 +49,11 @@ export default function Home() {
   }
 
   return (
-    <main className="h-dvh overflow-y-auto overscroll-y-none p-3 sm:p-4">
+    <main className="flex h-dvh flex-col gap-3 overflow-y-auto overscroll-y-none p-3 sm:gap-4 sm:p-4">
+      <AirspaceCoverageBanner />
       <ResizablePanelGroup
         orientation="horizontal"
-        className="max-md:grid! max-md:h-auto! max-md:min-h-full max-md:gap-3 sm:max-md:gap-4 md:min-h-[22rem]"
+        className="flex-1 max-md:grid! max-md:h-auto! max-md:min-h-min max-md:gap-3 sm:max-md:gap-4 md:min-h-[22rem]"
       >
         <ResizablePanel
           id="map-panel"
