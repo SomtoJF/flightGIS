@@ -117,7 +117,7 @@ export type FlightRoute = {
   coverage?: {
     status: string;
     unchecked: string[];
-    datasets?: { country: string; boundaryAttribution?: string }[];
+    datasets?: { source: string; country: string; boundaryAttribution?: string }[];
   };
 };
 

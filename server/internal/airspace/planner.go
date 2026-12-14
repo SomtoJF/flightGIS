@@ -210,14 +210,14 @@ func markBlockers(path []point, zones []zone, relevant map[string]bool) {
 }
 
 type storedRouteZone struct {
-	ID, Name, Source, Geometry       string
-	VerticalReference                string
-	FloorReference, CeilingReference string
-	LocalType                        string
-	Floor                            float64
-	Lng, Lat                         float64
-	Ceiling                          *float64
-	ActivationUnknown                bool
+	ID, Name, Source, Attribution, Geometry string
+	VerticalReference                       string
+	FloorReference, CeilingReference        string
+	LocalType                               string
+	Floor                                   float64
+	Lng, Lat                                float64
+	Ceiling                                 *float64
+	ActivationUnknown                       bool
 }
 
 func loadZones(tx *gorm.DB, request Request) ([]zone, error) {
@@ -233,8 +233,8 @@ func loadZones(tx *gorm.DB, request Request) ([]zone, error) {
 			continue
 		}
 		item := zone{
-			KeepOutZone: model.KeepOutZone{ID: row.ID, Name: row.Name, Source: row.Source,
-				Attribution: row.Source, Geometry: json.RawMessage(row.Geometry)},
+			KeepOutZone: model.KeepOutZone{ID: row.ID, Name: row.Name, Source: zoneDisplaySource(row.Source, row.Attribution),
+				Attribution: row.Attribution, Geometry: json.RawMessage(row.Geometry)},
 			anchor:             point{row.Lng, row.Lat},
 			AltitudeUnresolved: altitudeUnresolved, ActivationUnresolved: row.ActivationUnknown,
 		}
@@ -260,16 +260,17 @@ func queryRouteZones(tx *gorm.DB, request Request) ([]storedRouteZone, error) {
 	envelope := routeEnvelope(request.Points, searchMargin+clearance+10000)
 	var rows []storedRouteZone
 	// Keep zones from stale snapshots in the check and report freshness independently.
-	err := tx.Raw(`SELECT z.id_external AS id, r.name, r.source,
+	err := tx.Raw(`SELECT z.id_external AS id, r.name, r.source, COALESCE(NULLIF(c.attribution,''),r.source) AS attribution,
 		ST_AsGeoJSON(`+effective+`, 15) AS geometry, z.vertical_reference, ST_X(r.geom) AS lng, ST_Y(r.geom) AS lat,
 		z.floor_ft AS floor, z.ceiling_ft AS ceiling,
-		COALESCE(r.properties->>'floorReference', '') AS floor_reference,
-		COALESCE(r.properties->>'ceilingReference', '') AS ceiling_reference,
+		COALESCE(r.properties->>'floorReference', r.properties#>>'{floor,reference}', '') AS floor_reference,
+		COALESCE(r.properties->>'ceilingReference', r.properties#>>'{ceiling,reference}', '') AS ceiling_reference,
 		COALESCE(r.properties->>'localType', '') AS local_type,
-		(r.source=? AND r.properties @> '{"activationUnknown":true}'::jsonb) AS activation_unknown
+		(r.properties @> '{"activationUnknown":true}'::jsonb) AS activation_unknown
 		FROM airspace_keep_out_zones z JOIN airspace_source_records r ON r.id=z.source_record_id
+		LEFT JOIN airspace_dataset_coverage c ON c.source=r.source AND c.country=r.country
 		WHERE z.deleted_at IS NULL AND r.deleted_at IS NULL AND z.geom && ST_MakeEnvelope(?,?,?,?,4326)
-		ORDER BY z.id`, clearance, obstacleSource, clearance, clearance, clearance, ukSource, envelope.minX, envelope.minY, envelope.maxX, envelope.maxY).Scan(&rows).Error
+		ORDER BY z.id`, clearance, obstacleSource, clearance, clearance, clearance, envelope.minX, envelope.minY, envelope.maxX, envelope.maxY).Scan(&rows).Error
 	return rows, err
 }
 
@@ -403,6 +404,9 @@ func checkedResult(tx *gorm.DB, line, check []point, req Request, zones []zone, 
 			status, label = "preview", directLabel
 		}
 	}
+	if status == "draft" && slices.Contains(coverage.Unchecked, publishedAirspace) {
+		label = "Recreational draft · airport and heliport buffers checked."
+	}
 	result := routeResult(line, status, label, detail, &coverage, saved)
 	result.Obstacles, err = queryObstacleCoverage(tx, check)
 	for _, item := range zones {
@@ -469,19 +473,20 @@ func queryCoverage(tx *gorm.DB, geometry string, options model.RouteOptions) (mo
 	}
 	err := tx.Raw(`WITH path AS (SELECT ST_SetSRID(ST_GeomFromGeoJSON(?),4326) AS geom),
 		matched AS (
-			SELECT c.* FROM airspace_dataset_coverage c, path p
-			WHERE c.deleted_at IS NULL AND c.source <> ? AND ST_Intersects(c.geom,p.geom)
+			SELECT c.*, ST_Intersection(c.geom,p.geom) AS overlap FROM airspace_dataset_coverage c, path p
+			WHERE c.deleted_at IS NULL AND c.dataset_type IN (?, ?) AND ST_Intersects(c.geom,p.geom)
 		), footprint AS (
-			SELECT ST_Union(geom) FILTER (WHERE fresh_until > now()) AS fresh,
-				ST_Union(geom) AS all_coverage,
-				COALESCE(json_agg(json_build_object('source',source,'country',country,'freshUntil',fresh_until,
+			SELECT ST_Union(overlap) FILTER (WHERE fresh_until > now() AND ((`+restrictionFootprint+`) OR (`+airportBufferFootprint+`))) AS fresh,
+				ST_Union(overlap) FILTER (WHERE fresh_until > now() AND (`+restrictionFootprint+`)) AS published,
+				ST_Union(overlap) FILTER (WHERE fresh_until <= now()) AS stale,
+				COALESCE(json_agg(json_build_object('source',`+coverageSource+`,'country',country,'freshUntil',fresh_until,
 				'boundaryAttribution',`+coverageAttribution+`) ORDER BY source,country), '[]') AS datasets
 			FROM matched
 		)
 		SELECT COALESCE(ST_Covers(f.fresh,p.geom),false) AS covered,
-		COALESCE(ST_Covers(f.all_coverage,p.geom),false) AS stale, f.datasets,
-		EXISTS (SELECT 1 FROM matched WHERE source=? AND fresh_until > now() AND ST_Covers(geom,p.geom)) AS published
-		FROM footprint f, path p`, geometry, obstacleSource, ukSource).Row().Scan(&result.Covered, &result.Stale, &result.Datasets, &result.Published)
+		COALESCE(ST_Covers(f.stale,p.geom),false) AS stale, f.datasets,
+		COALESCE(ST_Covers(f.published,p.geom),false) AS published
+		FROM footprint f, path p`, geometry, airportInventory, publishedRestrictions).Row().Scan(&result.Covered, &result.Stale, &result.Datasets, &result.Published)
 	coverage := coverageFor(options, "unavailable")
 	if err != nil {
 		return coverage, err

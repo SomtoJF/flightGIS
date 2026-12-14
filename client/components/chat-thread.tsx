@@ -254,14 +254,17 @@ export default function ChatThread({
                 {message.flightRoute?.coverage && (
                   <div className="mt-1 text-xs text-muted-foreground">
                     {message.flightRoute.coverage.status === "stale" && (
-                      <p>The airport snapshot is stale.</p>
+                      <p>The airspace snapshots are stale.</p>
                     )}
                     {message.flightRoute.coverage.status === "partial" && (
-                      <p>The airport catalog covers part of this route.</p>
+                      <p>Airspace coverage is partial along this route.</p>
                     )}
                     <p>Unchecked · {message.flightRoute.coverage.unchecked.join(", ")}</p>
-                    {message.flightRoute.coverage.datasets?.map((dataset) => dataset.boundaryAttribution && (
-                      <p key={dataset.country}>Coverage boundary · {dataset.boundaryAttribution}</p>
+                    {message.flightRoute.coverage.datasets?.map((dataset) => (
+                      <p key={[dataset.source, dataset.country, dataset.boundaryAttribution].join("/")}>
+                        {dataset.source} · {dataset.country}
+                        {dataset.boundaryAttribution && ` · Boundary ${dataset.boundaryAttribution}`}
+                      </p>
                     ))}
                   </div>
                 )}

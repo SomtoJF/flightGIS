@@ -103,7 +103,7 @@ func TestZoneQueriesAndReplay(t *testing.T) {
 		}
 	})
 
-	if err := migrations.Steps(-1); err != nil || db.Migrator().HasColumn(&model.Message{}, "zones") {
+	if err := migrations.Steps(-4); err != nil || db.Migrator().HasColumn(&model.Message{}, "zones") {
 		t.Fatalf("zone migration did not roll back: %v", err)
 	}
 }
@@ -151,9 +151,9 @@ func insertZoneFixture(t *testing.T, db *gorm.DB) {
 			CASE WHEN name='Deleted zone' THEN now() END
 		FROM airspace_source_records`,
 		`INSERT INTO airspace_dataset_coverage (source, country, csv_sha256, csv_version, csv_retrieved_at, boundary_sha256,
-			boundary_version, boundary_retrieved_at, fresh_until, record_count, heliport_count, closed_count, zone_count, geom)
+			boundary_version, boundary_retrieved_at, fresh_until, record_count, heliport_count, closed_count, zone_count, geom, dataset_type)
 		VALUES ('Fixture','NG','sha','fixture',now(),'sha','fixture',now(),now()-interval '1 day',5,1,0,5,
-			ST_Multi(ST_MakeEnvelope(2,5,5,7,4326)))`,
+			ST_Multi(ST_MakeEnvelope(2,5,5,7,4326)), 'airport_inventory')`,
 	} {
 		if err := db.Exec(query).Error; err != nil {
 			t.Fatal(err)

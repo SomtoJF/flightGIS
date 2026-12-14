@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/somtoJF/flightGIS/internal/aipi/types"
@@ -54,16 +55,26 @@ func (r *RouteTools) getAirspaceZones(ctx context.Context, arguments string) any
 		Coverage            airspace.ZoneCoverage `json:"coverage"`
 		Zones               []model.ZoneSummary   `json:"zones"`
 		Count               int                   `json:"count"`
-	}{name, attribution, zoneCatalogLabel(coverage), coverage, zoneSummaries(zones), len(zones)}
+	}{name, attribution, zoneCatalogLabel(coverage, zones), coverage, zoneSummaries(zones), len(zones)}
 }
 
 func (r *RouteTools) resolveZoneArea(ctx context.Context, place string, radius *float64) (airspace.ZoneArea, string, string, *lookupResult) {
 	if radius == nil {
 		switch strings.ToLower(place) {
-		case "nigeria":
-			return airspace.ZoneArea{WholeCatalog: true, Country: "NG"}, "Nigeria", "", nil
+		case "nigeria", "ng":
+			return countryZoneArea("NG", "Nigeria")
 		case "uk", "united kingdom", "gb":
-			return airspace.ZoneArea{WholeCatalog: true, Country: "GB"}, "United Kingdom", "", nil
+			return countryZoneArea("GB", "United Kingdom")
+		case "sweden", "se":
+			return countryZoneArea("SE", "Sweden")
+		case "united states", "the united states", "united states of america", "usa", "us", "u.s", "u.s.", "u.s.a", "u.s.a.":
+			return countryZoneArea("US", "United States")
+		case "rwanda", "rw":
+			return countryZoneArea("RW", "Rwanda")
+		case "côte d’ivoire", "côte d'ivoire", "cote d'ivoire", "ivory coast", "ci":
+			return countryZoneArea("CI", "Côte d’Ivoire")
+		case "south africa", "za":
+			return countryZoneArea("ZA", "South Africa")
 		}
 	}
 	result := r.geo.resolveSingle(ctx, locationQuery{Query: place})
@@ -84,16 +95,33 @@ func (r *RouteTools) resolveZoneArea(ctx context.Context, place string, radius *
 	return airspace.ZoneArea{Boundary: boundary}, location.LocationName, attribution, nil
 }
 
-func zoneCatalogLabel(coverage airspace.ZoneCoverage) string {
-	if len(coverage.Datasets) == 1 {
-		switch coverage.Datasets[0].Source {
-		case "NATS AIS":
-			return "Published NATS drone flight restrictions"
-		case "OurAirports":
-			return "Imported airport and heliport buffers"
+func countryZoneArea(country, name string) (airspace.ZoneArea, string, string, *lookupResult) {
+	return airspace.ZoneArea{WholeCatalog: true, Country: country}, name, "", nil
+}
+
+func zoneCatalogLabel(coverage airspace.ZoneCoverage, zones model.AirspaceZones) string {
+	var catalogs []string
+	add := func(source string) {
+		if source == "OurAirports" {
+			source = "OurAirports airport and heliport buffers"
+		}
+		if source != "" && !slices.Contains(catalogs, source) {
+			catalogs = append(catalogs, source)
 		}
 	}
-	return "Imported airspace zones"
+	for _, dataset := range coverage.Datasets {
+		if dataset.Source != "OurAirports" || dataset.Country == "NG" {
+			add(dataset.Source)
+		}
+	}
+	for _, zone := range zones {
+		add(zone.Attribution)
+	}
+	if len(catalogs) == 0 {
+		return "Published restrictions unavailable"
+	}
+	slices.Sort(catalogs)
+	return strings.Join(catalogs, " · ")
 }
 
 // Limit model context for nationwide catalogs. The saved result and map retain all zones.

@@ -1,0 +1,9 @@
+-- +goose Down
+ALTER TABLE airspace_dataset_coverage
+    DROP CONSTRAINT airspace_verified_restriction_type,
+    DROP COLUMN dataset_type,
+    DROP COLUMN publisher,
+    DROP COLUMN attribution,
+    DROP COLUMN boundary_attribution,
+    DROP COLUMN effective_at,
+    DROP COLUMN verified_restriction_coverage;

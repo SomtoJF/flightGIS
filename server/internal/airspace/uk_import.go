@@ -118,13 +118,7 @@ func reconcileUKZones(tx *gorm.DB, message aixmMessage, report *UKImportReport) 
 		report.Kinds[kind]++
 		report.Zones++
 	}
-	return tx.Exec(`WITH retired AS (
-		UPDATE airspace_source_records SET deleted_at=now()
-		WHERE source=? AND country=? AND deleted_at IS NULL AND feature_id NOT IN ?
-		RETURNING id
-	)
-	UPDATE airspace_keep_out_zones SET deleted_at=now()
-	WHERE deleted_at IS NULL AND source_record_id IN (SELECT id FROM retired)`, ukSource, ukCountry, ids).Error
+	return retireMissingCatalogFeatures(tx, ukSource, ukCountry, ids)
 }
 
 func importUKZone(tx *gorm.DB, record aixmZone, borders map[string]aixmCurve) (string, error) {
@@ -199,17 +193,17 @@ func aixmActivationUnresolved(slice aixmZoneSlice) bool {
 func saveUKZone(tx *gorm.DB, id string, slice aixmZoneSlice, geometry, properties json.RawMessage,
 	reference string, floor, ceiling float64,
 ) error {
-	var reason string
-	if err := tx.Raw(`SELECT ST_IsValidReason(ST_GeomFromGeoJSON(?))`, string(geometry)).Row().Scan(&reason); err != nil {
-		return err
+	if err := validateCatalogGeometry(tx, geometry); err != nil {
+		return fmt.Errorf("invalid AIXM polygon: %w", err)
 	}
-	if reason != "Valid Geometry" {
-		return fmt.Errorf("invalid AIXM polygon: %s", reason)
-	}
+	return saveRestrictionZone(tx, ukSource, ukCountry, id, slice.Name, slice.Kind, properties, geometry, reference, floor, &ceiling)
+}
+
+func saveRestrictionZone(tx *gorm.DB, source, country, id, name, kind string, properties, geometry json.RawMessage, reference string, floor float64, ceiling *float64) error {
 	return tx.Exec(`WITH published AS (SELECT ST_Multi(ST_GeomFromGeoJSON(?)) AS geom), source_row AS (
 		INSERT INTO airspace_source_records (source, feature_id, country, name, kind, properties, geom)
 		SELECT ?, ?, ?, ?, ?, ?::jsonb, ST_PointOnSurface(geom) FROM published
-		ON CONFLICT (source, feature_id) DO UPDATE SET name=excluded.name, kind=excluded.kind,
+		ON CONFLICT (source, country, feature_id) DO UPDATE SET name=excluded.name, kind=excluded.kind,
 			properties=excluded.properties, geom=excluded.geom, deleted_at=NULL
 		RETURNING id
 	)
@@ -217,7 +211,7 @@ func saveUKZone(tx *gorm.DB, id string, slice aixmZoneSlice, geometry, propertie
 	SELECT id, ?, ?, ?, geom FROM source_row CROSS JOIN published
 	ON CONFLICT (source_record_id) DO UPDATE SET vertical_reference=excluded.vertical_reference,
 		floor_ft=excluded.floor_ft, ceiling_ft=excluded.ceiling_ft, geom=excluded.geom, deleted_at=NULL`,
-		string(geometry), ukSource, id, ukCountry, slice.Name, slice.Kind, string(properties), reference, floor, ceiling).Error
+		string(geometry), source, id, country, name, kind, string(properties), reference, floor, ceiling).Error
 }
 
 func saveUKCoverage(tx *gorm.DB, snapshot UKSnapshot, report UKImportReport, geometry json.RawMessage) error {
@@ -229,7 +223,8 @@ func saveUKCoverage(tx *gorm.DB, snapshot UKSnapshot, report UKImportReport, geo
 	}, ImportReport{
 		Records: report.Records, Zones: report.Zones, CSVSHA256: report.AIXMSHA256,
 		BoundarySHA256: report.BoundarySHA256, FreshUntil: report.FreshUntil,
-	}, geometry)
+	}, geometry, datasetMetadata{Type: publishedRestrictions, Publisher: ukSource, Attribution: publishedCoverageSource,
+		BoundaryAttribution: ukBoundaryAttribution, Effective: &snapshot.Effective, Verified: true})
 	if err != nil {
 		return err
 	}

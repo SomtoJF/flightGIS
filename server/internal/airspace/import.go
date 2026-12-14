@@ -3,7 +3,6 @@ package airspace
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -17,14 +16,16 @@ import (
 )
 
 const (
-	airportSource       = "OurAirports"
-	airportBufferMeters = 10000
+	airportSource        = "OurAirports"
+	airportBufferMeters  = 10000
+	airportBufferCountry = "NG"
 )
 
 type Snapshot struct {
 	Country                         string
 	CSV, Boundary                   []byte
 	CSVVersion, BoundaryVersion     string
+	BoundaryAttribution             string
 	CSVRetrieved, BoundaryRetrieved time.Time
 	FreshFor                        time.Duration
 	DryRun                          bool
@@ -46,15 +47,25 @@ type airportRecord struct {
 
 func Import(ctx context.Context, db *gorm.DB, snapshot Snapshot) (ImportReport, error) {
 	snapshot.Country = strings.ToUpper(strings.TrimSpace(snapshot.Country))
-	if len(snapshot.Country) != 2 || strings.Trim(snapshot.Country, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" ||
+	attribution := snapshot.BoundaryAttribution
+	if attribution == "" && snapshot.Country == airportBufferCountry {
+		attribution = nigeriaBoundaryAttribution
+	}
+	return importAirports(ctx, db, snapshot, datasetMetadata{
+		Type: airportInventory, Publisher: airportSource, Attribution: airportSource, BoundaryAttribution: attribution,
+	})
+}
+
+func importAirports(ctx context.Context, db *gorm.DB, snapshot Snapshot, metadata datasetMetadata) (ImportReport, error) {
+	if !validCatalogCountry(snapshot.Country) ||
 		snapshot.CSVVersion == "" || snapshot.BoundaryVersion == "" || snapshot.CSVRetrieved.IsZero() ||
 		snapshot.BoundaryRetrieved.IsZero() || snapshot.FreshFor <= 0 {
 		return ImportReport{}, errors.New("country, source versions, retrieval dates and positive freshness are required")
 	}
 	report := ImportReport{
 		Country: snapshot.Country, DryRun: snapshot.DryRun,
-		CSVSHA256:      fmt.Sprintf("%x", sha256.Sum256(snapshot.CSV)),
-		BoundarySHA256: fmt.Sprintf("%x", sha256.Sum256(snapshot.Boundary)),
+		CSVSHA256:      checksum(snapshot.CSV),
+		BoundarySHA256: checksum(snapshot.Boundary),
 		FreshUntil:     snapshot.CSVRetrieved.Add(snapshot.FreshFor),
 	}
 	records, err := parseAirports(snapshot.CSV, &report)
@@ -69,26 +80,12 @@ func Import(ctx context.Context, db *gorm.DB, snapshot Snapshot) (ImportReport, 
 		return report, errors.New("coverage must contain a polygon")
 	}
 
-	dryRun := errors.New("dry run rollback")
-	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Serialize reconciliation across countries because feature IDs are global.
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", airportSource).Error; err != nil {
+	err = catalogTransaction(ctx, db, airportSource, snapshot.Country, snapshot.DryRun, func(tx *gorm.DB) error {
+		if err := saveCoverage(tx, airportSource, snapshot, report, geometry, metadata); err != nil {
 			return err
 		}
-		if err := saveCoverage(tx, airportSource, snapshot, report, geometry); err != nil {
-			return err
-		}
-		if err := reconcileAirports(tx, snapshot.Country, records); err != nil {
-			return err
-		}
-		if snapshot.DryRun {
-			return dryRun
-		}
-		return nil
+		return reconcileAirports(tx, snapshot.Country, records)
 	})
-	if errors.Is(err, dryRun) {
-		err = nil
-	}
 	return report, err
 }
 
@@ -146,7 +143,9 @@ func parseAirports(data []byte, report *ImportReport) ([]airportRecord, error) {
 	if len(records) == 0 {
 		return nil, errors.New("airport CSV is empty")
 	}
-	report.Zones = report.Records - report.Closed
+	if report.Country == airportBufferCountry {
+		report.Zones = report.Records - report.Closed
+	}
 	return records, nil
 }
 
@@ -158,53 +157,65 @@ func validAirportKind(kind string) bool {
 	return false
 }
 
-func saveCoverage(tx *gorm.DB, source string, s Snapshot, r ImportReport, geometry json.RawMessage) error {
-	var valid bool
-	if err := tx.Raw(`SELECT ST_IsValid(g) AND NOT ST_IsEmpty(g)
-		AND ST_CoveredBy(ST_Envelope(g), ST_MakeEnvelope(-180,-90,180,90,4326))
-		FROM (SELECT ST_SetSRID(ST_GeomFromGeoJSON(?),4326) AS g) area`, string(geometry)).Row().Scan(&valid); err != nil {
+func saveCoverage(tx *gorm.DB, source string, s Snapshot, r ImportReport, geometry json.RawMessage, metadata datasetMetadata) error {
+	if err := validateCatalogGeometry(tx, geometry); err != nil {
 		return fmt.Errorf("validate coverage: %w", err)
-	}
-	if !valid {
-		return errors.New("coverage is not a valid WGS84 area")
 	}
 	return tx.Exec(`INSERT INTO airspace_dataset_coverage
 		(source, country, csv_sha256, csv_version, csv_retrieved_at, boundary_sha256, boundary_version,
-		 boundary_retrieved_at, fresh_until, record_count, heliport_count, closed_count, zone_count, geom)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON(?),4326)))
+		 boundary_retrieved_at, fresh_until, record_count, heliport_count, closed_count, zone_count, geom,
+		 dataset_type, publisher, attribution, boundary_attribution, effective_at, verified_restriction_coverage)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON(?),4326)), ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (source, country) DO UPDATE SET
 		csv_sha256=excluded.csv_sha256, csv_version=excluded.csv_version, csv_retrieved_at=excluded.csv_retrieved_at,
 		boundary_sha256=excluded.boundary_sha256, boundary_version=excluded.boundary_version,
 		boundary_retrieved_at=excluded.boundary_retrieved_at, fresh_until=excluded.fresh_until,
 		record_count=excluded.record_count, heliport_count=excluded.heliport_count, closed_count=excluded.closed_count,
-		zone_count=excluded.zone_count, geom=excluded.geom, deleted_at=NULL`,
+		zone_count=excluded.zone_count, geom=excluded.geom, deleted_at=NULL, dataset_type=excluded.dataset_type,
+		publisher=excluded.publisher, attribution=excluded.attribution, boundary_attribution=excluded.boundary_attribution,
+		effective_at=excluded.effective_at, verified_restriction_coverage=excluded.verified_restriction_coverage`,
 		source, s.Country, r.CSVSHA256, s.CSVVersion, s.CSVRetrieved, r.BoundarySHA256, s.BoundaryVersion,
-		s.BoundaryRetrieved, r.FreshUntil, r.Records, r.Heliports, r.Closed, r.Zones, string(geometry)).Error
+		s.BoundaryRetrieved, r.FreshUntil, r.Records, r.Heliports, r.Closed, r.Zones, string(geometry),
+		metadata.Type, metadata.Publisher, metadata.Attribution, metadata.BoundaryAttribution, metadata.Effective, metadata.Verified).Error
+}
+
+func validateCatalogGeometry(tx *gorm.DB, geometry json.RawMessage) error {
+	var valid bool
+	if err := tx.Raw(`SELECT ST_IsValid(g) AND NOT ST_IsEmpty(g)
+		AND ST_CoveredBy(ST_Envelope(g), ST_MakeEnvelope(-180,-90,180,90,4326))
+		FROM (SELECT ST_SetSRID(ST_GeomFromGeoJSON(?),4326) AS g) area`, string(geometry)).Row().Scan(&valid); err != nil {
+		return err
+	}
+	if !valid {
+		return errors.New("geometry is not a valid WGS84 area")
+	}
+	return nil
 }
 
 func reconcileAirports(tx *gorm.DB, country string, records []airportRecord) error {
+	payload, err := json.Marshal(records)
+	if err != nil {
+		return err
+	}
+	if err := tx.Exec(`INSERT INTO airspace_source_records (source, feature_id, country, name, kind, properties, geom)
+		SELECT ?, "FeatureID", ?, "Name", "Kind", "Properties", ST_SetSRID(ST_MakePoint("Lng","Lat"),4326)
+		FROM jsonb_to_recordset(?::jsonb) AS airport(
+			"FeatureID" text, "Name" text, "Kind" text, "Properties" jsonb, "Lng" float8, "Lat" float8)
+		ON CONFLICT (source, country, feature_id) DO UPDATE SET name=excluded.name,
+		kind=excluded.kind, properties=excluded.properties, geom=excluded.geom, deleted_at=NULL`,
+		airportSource, country, string(payload)).Error; err != nil {
+		return err
+	}
 	ids := make([]string, 0, len(records))
 	for _, record := range records {
-		properties, err := json.Marshal(record.Properties)
-		if err != nil {
-			return err
-		}
 		ids = append(ids, record.FeatureID)
-		if err := tx.Exec(`INSERT INTO airspace_source_records (source, feature_id, country, name, kind, properties, geom)
-			VALUES (?, ?, ?, ?, ?, ?::jsonb, ST_SetSRID(ST_MakePoint(?,?),4326))
-			ON CONFLICT (source, feature_id) DO UPDATE SET country=excluded.country, name=excluded.name,
-			kind=excluded.kind, properties=excluded.properties, geom=excluded.geom, deleted_at=NULL`,
-			airportSource, record.FeatureID, country, record.Name, record.Kind, string(properties), record.Lng, record.Lat).Error; err != nil {
-			return err
-		}
 	}
-	if err := tx.Exec(`UPDATE airspace_source_records SET deleted_at=now()
-		WHERE source=? AND country=? AND deleted_at IS NULL AND feature_id NOT IN ?`, airportSource, country, ids).Error; err != nil {
+	if err := retireMissingCatalogFeatures(tx, airportSource, country, ids); err != nil {
 		return err
 	}
 	if err := tx.Exec(`UPDATE airspace_keep_out_zones z SET deleted_at=now() FROM airspace_source_records r
 		WHERE z.source_record_id=r.id AND r.source=? AND r.country=? AND z.deleted_at IS NULL
-		AND (r.deleted_at IS NOT NULL OR r.kind='closed')`, airportSource, country).Error; err != nil {
+		AND (r.kind='closed' OR r.country<>?)`, airportSource, country, airportBufferCountry).Error; err != nil {
 		return err
 	}
 	var matchesFootprint bool
@@ -217,6 +228,9 @@ func reconcileAirports(tx *gorm.DB, country string, records []airportRecord) err
 	}
 	if !matchesFootprint {
 		return errors.New("coverage does not contain any airport records for this country")
+	}
+	if country != airportBufferCountry {
+		return nil
 	}
 	return tx.Exec(`INSERT INTO airspace_keep_out_zones (source_record_id, vertical_reference, floor_ft, geom)
 		SELECT id, 'AGL', 0, ST_Multi(ST_Buffer(geom::geography, ?, 'quad_segs=32')::geometry)

@@ -114,7 +114,9 @@ func ImportUKObstacles(ctx context.Context, db *gorm.DB, snapshot UKSnapshot) (U
 		if err := saveCoverage(tx, obstacleSource, Snapshot{Country: ukCountry, CSVVersion: release,
 			BoundaryVersion: snapshot.BoundaryVersion, CSVRetrieved: snapshot.Retrieved, BoundaryRetrieved: snapshot.BoundaryRetrieved},
 			ImportReport{Records: report.Records, Zones: report.Zones, CSVSHA256: report.AIXMSHA256,
-				BoundarySHA256: report.BoundarySHA256, FreshUntil: report.FreshUntil}, boundary); err != nil {
+				BoundarySHA256: report.BoundarySHA256, FreshUntil: report.FreshUntil}, boundary,
+			datasetMetadata{Type: "obstacles", Publisher: ukSource, Attribution: obstacleSource,
+				BoundaryAttribution: ukBoundaryAttribution, Effective: &snapshot.Effective}); err != nil {
 			return err
 		}
 		var overlaps bool
@@ -320,7 +322,7 @@ func saveObstacleBatch(tx *gorm.DB, records []obstacleRecord, effective time.Tim
 	), source_rows AS (
 		INSERT INTO airspace_source_records (source, feature_id, country, name, kind, properties, geom)
 		SELECT ?, id, ?, name, kind, jsonb_build_object('effective', ?::text), location FROM published
-		ON CONFLICT (source, feature_id) DO UPDATE SET name=excluded.name, kind=excluded.kind,
+		ON CONFLICT (source, country, feature_id) DO UPDATE SET name=excluded.name, kind=excluded.kind,
 			properties=excluded.properties, geom=excluded.geom, deleted_at=NULL
 		RETURNING id, feature_id
 	)

@@ -13,11 +13,10 @@ import (
 
 const publishedAirspace = "published restricted airspace"
 
-const coverageAttribution = `CASE
-	WHEN source='OurAirports' AND country='NG' THEN 'geoBoundaries · GRID3 · CC BY 4.0'
-	WHEN source='NATS AIS' AND country='GB' THEN 'geoBoundaries · Eurostat · CC BY 4.0'
-	ELSE boundary_version
-END`
+const coverageAttribution = `COALESCE(NULLIF(boundary_attribution,''),boundary_version)`
+const coverageSource = `COALESCE(NULLIF(attribution,''),source)`
+const restrictionFootprint = `dataset_type = 'published_restrictions' AND verified_restriction_coverage`
+const airportBufferFootprint = `dataset_type = 'airport_inventory' AND country = 'NG' AND zone_count > 0`
 
 type ZoneArea struct {
 	Boundary     json.RawMessage
@@ -62,10 +61,13 @@ func (p Planner) Zones(ctx context.Context, area ZoneArea) (model.AirspaceZones,
 
 func queryZoneArea(tx *gorm.DB, area ZoneArea) (model.AirspaceZones, string, []model.CoverageDataset, []string, error) {
 	boundary := string(area.Boundary)
+	geometry := "ST_AsGeoJSON(z.geom, 15)"
 	var where string
 	var args []any
 	switch {
 	case area.WholeCatalog:
+		// Countrywide overlays need less detail than route checks or local maps.
+		geometry = "ST_AsGeoJSON(ST_Multi(ST_SimplifyPreserveTopology(z.geom, 0.001)), 8)"
 		where = "(? = '' OR r.country = ?)"
 		args = []any{area.Country, area.Country}
 	case area.RadiusMeters > 0:
@@ -80,9 +82,10 @@ func queryZoneArea(tx *gorm.DB, area ZoneArea) (model.AirspaceZones, string, []m
 		args = []any{boundary}
 	}
 
-	var rows []struct{ ID, Name, Source, Geometry string }
-	err := tx.Raw(`SELECT z.id_external AS id, r.name, r.source, ST_AsGeoJSON(z.geom, 15) AS geometry
+	var rows []struct{ ID, Name, Source, Attribution, Geometry string }
+	err := tx.Raw(`SELECT z.id_external AS id, r.name, r.source, COALESCE(NULLIF(c.attribution,''),r.source) AS attribution, `+geometry+` AS geometry
 		FROM airspace_keep_out_zones z JOIN airspace_source_records r ON r.id = z.source_record_id
+		LEFT JOIN airspace_dataset_coverage c ON c.source=r.source AND c.country=r.country
 		WHERE z.deleted_at IS NULL AND r.deleted_at IS NULL AND r.source <> ? AND `+where+`
 		ORDER BY r.name, z.id`, append([]any{obstacleSource}, args...)...).Scan(&rows).Error
 	if err != nil {
@@ -91,13 +94,12 @@ func queryZoneArea(tx *gorm.DB, area ZoneArea) (model.AirspaceZones, string, []m
 	zones := make(model.AirspaceZones, 0, len(rows))
 	for _, row := range rows {
 		zones = append(zones, model.AirspaceZone{
-			ZoneSummary: model.ZoneSummary{ID: row.ID, Name: row.Name, Kind: "keep_out", Source: row.Source},
-			Attribution: row.Source, Geometry: json.RawMessage(row.Geometry),
+			ZoneSummary: model.ZoneSummary{ID: row.ID, Name: row.Name, Kind: "keep_out", Source: zoneDisplaySource(row.Source, row.Attribution)},
+			Attribution: row.Attribution, Geometry: json.RawMessage(row.Geometry),
 		})
 	}
 	if area.WholeCatalog {
-		status, datasets, err := catalogCoverage(tx, area.Country)
-		published := status == "covered" && len(datasets) == 1 && datasets[0].Source == ukSource
+		status, datasets, published, err := catalogCoverage(tx, area.Country)
 		return zones, status, datasets, zoneUnchecked(published), err
 	}
 	coverage, err := queryCoverage(tx, boundary, model.RouteOptions{})
@@ -111,20 +113,55 @@ func zoneUnchecked(published bool) []string {
 	return []string{publishedAirspace, "temporary restrictions"}
 }
 
-func catalogCoverage(tx *gorm.DB, country string) (string, []model.CoverageDataset, error) {
-	var datasets []model.CoverageDataset
-	if err := tx.Raw(`SELECT source, country, fresh_until,
-		`+coverageAttribution+` AS boundary_attribution
-		FROM airspace_dataset_coverage WHERE deleted_at IS NULL AND source <> ? AND (? = '' OR country = ?) ORDER BY source, country`, obstacleSource, country, country).Scan(&datasets).Error; err != nil {
-		return "unavailable", nil, err
+func catalogCoverage(tx *gorm.DB, country string) (string, []model.CoverageDataset, bool, error) {
+	var rows []struct {
+		model.CoverageDataset
+		Fresh, Verified, AirportBuffers bool
 	}
-	if len(datasets) == 0 {
-		return "unavailable", nil, nil
+	if err := tx.Raw(`WITH matched AS (
+		SELECT * FROM airspace_dataset_coverage WHERE deleted_at IS NULL AND dataset_type IN (?, ?)
+			AND (? = '' OR country = ?)
+	), verified_footprint AS (
+		SELECT country, ST_Union(geom) AS geom, bool_or(source = ?) AS legacy_uk
+		FROM matched WHERE fresh_until > now() AND (`+restrictionFootprint+`) GROUP BY country
+	), verified_country AS (
+		SELECT v.country FROM verified_footprint v WHERE v.legacy_uk OR EXISTS (
+			SELECT 1 FROM matched a WHERE a.country = v.country AND a.dataset_type = ?
+				AND ST_Covers(v.geom, a.geom)
+		)
+	)
+	SELECT `+coverageSource+` AS source, country, fresh_until, fresh_until > now() AS fresh,
+		`+coverageAttribution+` AS boundary_attribution, v.country IS NOT NULL AS verified,
+		(`+airportBufferFootprint+`) AS airport_buffers
+	FROM matched m LEFT JOIN verified_country v USING (country) ORDER BY source, country`,
+		airportInventory, publishedRestrictions, country, country, ukSource, airportInventory).Scan(&rows).Error; err != nil {
+		return "unavailable", nil, false, err
 	}
-	if hasStaleZoneDataset(datasets) {
-		return "stale", datasets, nil
+	if len(rows) == 0 {
+		return "unavailable", nil, false, nil
 	}
-	return "covered", datasets, nil
+	datasets := make([]model.CoverageDataset, 0, len(rows))
+	countries, verified, checked := make(map[string]bool), make(map[string]bool), make(map[string]bool)
+	var fresh bool
+	for _, row := range rows {
+		datasets = append(datasets, row.CoverageDataset)
+		countries[row.Country] = true
+		fresh = fresh || row.Fresh
+		if row.Fresh && (row.Verified || row.AirportBuffers) {
+			checked[row.Country] = true
+		}
+		if row.Fresh && row.Verified {
+			verified[row.Country] = true
+		}
+	}
+	switch {
+	case len(checked) == len(countries):
+		return "covered", datasets, len(verified) == len(countries), nil
+	case fresh:
+		return "partial", datasets, false, nil
+	default:
+		return "stale", datasets, false, nil
+	}
 }
 
 func hasStaleZoneDataset(datasets []model.CoverageDataset) bool {

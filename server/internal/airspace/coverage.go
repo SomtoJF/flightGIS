@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,8 +30,8 @@ func (p Planner) Coverage(ctx context.Context, location model.Coordinates) (mode
 		checkTerrainPoint(ctx, p.Terrain, location, check)
 	})
 	var transactionReads sync.Mutex
-	catalog := func(source, label string) func() pointCheck {
-		return startPointCheck(ctx, label, func(ctx context.Context, check *pointCheck) {
+	catalog := func(datasetType string) func() pointCheck {
+		return startPointCheck(ctx, "", func(ctx context.Context, check *pointCheck) {
 			// A PostgreSQL transaction shares a single connection across both reads.
 			if p.DB != nil {
 				if _, inTransaction := p.DB.Statement.ConnPool.(gorm.TxCommitter); inTransaction {
@@ -38,11 +39,11 @@ func (p Planner) Coverage(ctx context.Context, location model.Coordinates) (mode
 					defer transactionReads.Unlock()
 				}
 			}
-			p.checkCatalogPoint(ctx, source, location, check)
+			p.checkCatalogPoint(ctx, datasetType, location, check)
 		})
 	}
-	airports := catalog(airportSource, airportSource)
-	published := catalog(ukSource, publishedCoverageSource)
+	airports := catalog(airportInventory)
+	published := catalog(publishedRestrictions)
 
 	elevation, airport, zones := terrain(), airports(), published()
 	coverage := summarizePointCoverage(elevation, airport, zones)
@@ -99,31 +100,36 @@ func checkTerrainPoint(ctx context.Context, dem TerrainSource, location model.Co
 	}
 }
 
-func (p Planner) checkCatalogPoint(ctx context.Context, source string, location model.Coordinates, check *pointCheck) {
+func (p Planner) checkCatalogPoint(ctx context.Context, datasetType string, location model.Coordinates, check *pointCheck) {
 	if p.DB == nil {
 		return
 	}
 	var rows []struct {
 		model.CoverageDataset
-		Fresh bool
+		Priority int
 	}
-	check.err = p.DB.WithContext(ctx).Raw(`SELECT source, country, fresh_until, fresh_until > now() AS fresh,
+	check.err = p.DB.WithContext(ctx).Raw(`SELECT `+coverageSource+` AS source, country, fresh_until,
+		CASE WHEN fresh_until <= now() THEN 1
+			WHEN dataset_type = ? AND NOT verified_restriction_coverage THEN 2 ELSE 3 END AS priority,
 		`+coverageAttribution+` AS boundary_attribution
 		FROM airspace_dataset_coverage
-		WHERE deleted_at IS NULL AND source = ?
+		WHERE deleted_at IS NULL AND dataset_type = ?
 		AND ST_Covers(geom, ST_SetSRID(ST_MakePoint(?, ?), 4326))
-		ORDER BY fresh_until DESC, country`, source, location.Lng, location.Lat).Scan(&rows).Error
+		ORDER BY priority DESC, fresh_until, source, country`, publishedRestrictions, datasetType, location.Lng, location.Lat).Scan(&rows).Error
 	if check.err != nil || len(rows) == 0 {
 		return
 	}
-	check.Status = "stale"
-	if rows[0].Fresh {
-		check.Status = "covered"
-	}
-	check.FreshUntil = &rows[0].FreshUntil
+	best := rows[0]
+	check.Status = [...]string{"unavailable", "stale", "partial", "covered"}[best.Priority]
+	check.FreshUntil = &best.FreshUntil
+	var sources []string
 	for _, row := range rows {
 		check.datasets = append(check.datasets, row.CoverageDataset)
+		if row.Priority == best.Priority && !slices.Contains(sources, row.Source) {
+			sources = append(sources, row.Source)
+		}
 	}
+	check.Source = strings.Join(sources, " · ")
 }
 
 func summarizePointCoverage(terrain, airports, zones pointCheck) model.AirspaceCoverage {
@@ -139,6 +145,8 @@ func summarizePointCoverage(terrain, airports, zones pointCheck) model.AirspaceC
 	switch {
 	case airports.Status == "covered" || zones.Status == "covered":
 		coverage.Status = "covered"
+	case zones.Status == "partial":
+		coverage.Status = "partial"
 	case airports.Status == "stale" || zones.Status == "stale":
 		coverage.Status = "stale"
 	}
