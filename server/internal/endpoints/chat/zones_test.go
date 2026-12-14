@@ -103,7 +103,7 @@ func TestZoneQueriesAndReplay(t *testing.T) {
 		}
 	})
 
-	if err := migrations.Steps(-4); err != nil || db.Migrator().HasColumn(&model.Message{}, "zones") {
+	if err := migrations.Steps(-5); err != nil || db.Migrator().HasColumn(&model.Message{}, "zones") {
 		t.Fatalf("zone migration did not roll back: %v", err)
 	}
 }

@@ -1,6 +1,6 @@
 # Airspace data acquisition
 
-This runbook covers [Nigeria airport buffers](#source-inventory) and [UK published drone restrictions](#uk-source-inventory).
+This runbook covers [Nigeria airport buffers](#source-inventory), [UK published drone restrictions](#uk-source-inventory), and the [five-country catalog release](#five-country-catalog-release).
 
 FlightGIS uses a Nigerian airport and heliport catalog for recreational route drafts. It models a 10 km horizontal buffer around each active site and defaults to a ground-to-400 ft AGL check. Published restricted airspace, temporary restrictions, terrain, and weather remain unchecked. The geoBoundaries footprint describes the geographic scope of the airport catalog. Airport buffers can extend across that footprint.
 
@@ -238,13 +238,13 @@ The December 14, 2026 release archive is `server/airspace-snapshots/2026-12-14-f
 - Rwanda's published amendment identifies August 6, 2026 as its effective date. The edition and full publication rights must be confirmed before loading the curated dataset. [ASECNA Rwanda eAIP](https://aim.asecna.aero/eAIP_Rwanda/01-26_2026_08_06/HR-Cover%20Page-en-GB.html) · [RCAA copyright notice](https://aim.asecna.aero/eAIP_Rwanda/1ST%20EDITION_2024_01_25/documents/PDF/AMDT.pdf#page=8)
 - ASECNA publishes Côte d’Ivoire aeronautical information. SACAA and ATNS publish South Africa's AIP. Confirm the official effective release and routing reuse terms before normalizing either set of restrictions. [ASECNA AIP](https://aim.asecna.aero/html/FR-cover-fr-FR.html) · [SACAA ENR publication](https://caasanwebsitestorage.blob.core.windows.net/aeronautical-information-publication/Enroute%20%2815_JAN_2026%29.pdf)
 
-Local dry runs and loads passed for all eight manifests. A second load preserved coverage, record, and zone UUIDs. The PostGIS checks found zero invalid zones. The U.S. map returned 2,860 zones in approximately 2.45 MB. Point coverage and route checks passed for the release and the previous Nigeria and UK catalogs.
+Local and production dry runs and loads passed for all eight manifests on December 14, 2026. A second load preserved coverage, record, and zone UUIDs in both databases. PostGIS found zero invalid routing polygons. The live U.S. map returned all 2,860 zones in about 2.47 MB and preserved them on chat reload. Source hashes and public UUID fingerprints are archived in `local-inventory.txt` and `production-inventory.json`. Point coverage and route checks passed for the release and the previous Nigeria and UK catalogs.
 
 ### Manifest format
 
 Use `-manifest` with an `airport_inventory` or `published_restrictions` snapshot. Each release has one manifest per dataset and country. `datasetID` is stable across refreshes. Use `OurAirports` for airport CSVs. For restrictions use a lowercase identifier such as `lfv-enr51`. Supply `country` as the uppercase two-letter code, plus `publisher`, `attribution`, `boundaryAttribution`, `freshUntil`, and for published restrictions, `effectiveAt`. For each of `data` and `footprint`, supply `path`, `sha256`, `version`, and `retrievedAt`. Paths are relative to the manifest directory unless absolute. Dates are RFC 3339.
 
-Restriction data is a WGS84 GeoJSON FeatureCollection with stable string feature IDs, polygon or multipolygon geometries, and properties `name`, `kind`, `floor`, `ceiling`, `activation`, and `activationUnknown`. Kinds are `prohibited`, `restricted`, and `danger`. Each altitude limit has `feet` and `reference`. Supported references are `SFC` (zero), `AGL`, `MSL`, `STD` (flight level in feet), `UNKNOWN`, and `UNL` (upper limit only, with null feet). Retain publisher IDs, original limits, and activation conditions in feature properties. Route geometry uses the full normalized polygon. Countrywide map overlays use simplified display polygons.
+Restriction data is a WGS84 GeoJSON FeatureCollection with stable string feature IDs, polygon or multipolygon geometries, and properties `name`, `kind`, `floor`, `ceiling`, `activation`, and `activationUnknown`. Kinds are `prohibited`, `restricted`, and `danger`. Each altitude limit has `feet` and `reference`. Supported references are `SFC` (zero), `AGL`, `MSL`, `STD` (flight level in feet), `UNKNOWN`, and `UNL` (upper limit only, with null feet). Retain publisher IDs, original limits, and activation conditions in feature properties. Route geometry uses the full normalized polygon. Countrywide map overlays use simplified polygons generated when routing geometry is saved.
 
 Set `verifiedRestrictionCoverage` to true only when the source scope and supplied footprint have been verified for published restrictions. Otherwise a fresh release can report partial coverage while its polygons still participate in routing. Imports reject invalid shapes, checksums and duplicate IDs. Refreshes retire missing records inside the manifest's dataset and country and preserve UUIDs for retained or restored records.
 
@@ -262,7 +262,7 @@ Set `verifiedRestrictionCoverage` to true only when the source scope and supplie
    done
    ```
 
-4. Match counts, dates, and hashes to the dry run. Import again and compare public UUID fingerprints. Exercise an invalid input in a dry run and confirm the active fingerprints are unchanged. Run the PostGIS test suite with `AIRSPACE_TEST_DATABASE_URL`, `UK_AIRSPACE_TEST_DATABASE_URL`, `POINT_COVERAGE_TEST_DATABASE_URL`, and `CHAT_TEST_DATABASE_URL` on the local database.
+4. Match counts, dates, and hashes to the dry run. Import again and compare public UUID fingerprints. Exercise an invalid input in a dry run and confirm the active fingerprints are unchanged. Run the PostGIS test suite with `AIRSPACE_TEST_DATABASE_URL`, `UK_AIRSPACE_TEST_DATABASE_URL`, `POINT_COVERAGE_TEST_DATABASE_URL`, `CHAT_TEST_DATABASE_URL`, and `FIVE_CATALOG_TEST_DATABASE_URL` on the local database.
 5. In chat, check a named place and coordinates in each country. Compare airport-only, partial, stale, and cross-border coverage. Test one route conflict per restriction catalog. Ask to show zones in the United States and verify the full countrywide count and usable map payload. Update the README after production checks pass.
 6. To restore a prior release, dry-run and import its original manifest without changing any dates. For a first-load rollback, dry-run and then run `go run ./cmd/import-airspace -retire-dataset <datasetID> -country <ISO>`. Retirement and record reconciliation run in one transaction. Recheck routes, map results, and point coverage.
 

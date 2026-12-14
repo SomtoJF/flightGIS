@@ -41,7 +41,11 @@ func (p Planner) Zones(ctx context.Context, area ZoneArea) (model.AirspaceZones,
 	if p.DB == nil {
 		return nil, coverage, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	budget := 5 * time.Second
+	if area.WholeCatalog {
+		budget = 12 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
 	var zones model.AirspaceZones
@@ -67,7 +71,7 @@ func queryZoneArea(tx *gorm.DB, area ZoneArea) (model.AirspaceZones, string, []m
 	switch {
 	case area.WholeCatalog:
 		// Countrywide overlays need less detail than route checks or local maps.
-		geometry = "ST_AsGeoJSON(ST_Multi(ST_SimplifyPreserveTopology(z.geom, 0.001)), 8)"
+		geometry = "ST_AsGeoJSON(z.overview_geom, 8)"
 		where = "(? = '' OR r.country = ?)"
 		args = []any{area.Country, area.Country}
 	case area.RadiusMeters > 0:

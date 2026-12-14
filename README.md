@@ -57,7 +57,19 @@ Airspace coverage depends on the snapshots loaded on the server. In chat, ask �
 - **Published keep-out zones.** NATS AIS supplies permanent UAS restrictions from UK AIP ENR 5.1. The planner conservatively avoids zones when altitude or activation is uncertain. The imported footprint follows the UK land boundary, so coverage can be partial over water.
 - **Tall structures.** When the NATS ENR 5.4 Area 1 snapshot is loaded, the route planner can buffer reported obstacles at least 100 m above the surface. Route results report obstacle coverage separately. [UK CAA obstacle data](https://www.caa.co.uk/commercial-industry/airspace/event-and-obstacle-notification/distribution-of-obstacle-data/)
 
-Catalog coverage boundaries come from geoBoundaries (GRID3 Nigeria and Eurostat, CC BY 4.0). Live activation, temporary restrictions such as NOTAMs, and flight clearance remain unchecked. [Airspace data and import guide](docs/airspace-data-acquisition.md)
+### Five-country production release
+
+OurAirports inventories are point records. Counts include closed sites. Coverage uses pinned geoBoundaries footprints.
+
+| Country | Airport and heliport inventory | Published restrictions | Geographic gaps |
+| --- | ---: | --- | --- |
+| Sweden | 283 records, 33 heliports | 190 LFV restriction and danger areas. Partial coverage. | Gaps over water, including parts of central Stockholm. |
+| United States | 32,744 records, 8,229 heliports | 2,860 FAA full-time national security and prohibited or restricted SUA polygons. Partial coverage. | Offshore airspace and dependencies beyond the pinned U.S. ADM0 footprint. |
+| Rwanda | 9 records, 0 heliports | Unavailable. | Airport inventory within the ADM0 footprint. Published restrictions unavailable countrywide. |
+| Côte d’Ivoire | 32 records, 1 heliport | Unavailable. | Airport inventory within the ADM0 footprint. Published restrictions unavailable countrywide. |
+| South Africa | 693 records, 52 heliports | Unavailable. | Airport inventory within the ADM0 footprint. Published restrictions unavailable countrywide. |
+
+Restrictions in Rwanda, Côte d’Ivoire and South Africa await effective-edition and routing reuse verification. Live activation, temporary restrictions such as NOTAMs, and flight clearance remain unchecked. [Sources, attribution, and import guide](docs/airspace-data-acquisition.md)
 
 ## Local setup
 
